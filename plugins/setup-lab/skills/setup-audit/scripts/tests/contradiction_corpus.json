@@ -1,0 +1,35 @@
+{
+ "_about": "Regression corpus for contradiction_pairs.py. Every `conflicting` pair must be a candidate (and fidelity_relevant when `fidelity` is true); no `unrelated` pair may be. Sources: the dry runs (teammate 2, 2b, 2c re-tests) and 02-triage-enforcement.md's own examples. Add every pair a dry run finds missing; never delete one.",
+ "conflicting": [
+  {"a": "- Treat the design spec as a guideline; adapt to the codebase where it differs.", "b": "- Match the Figma frame exactly: spacing, sizes and colours to the pixel.", "fidelity": true, "from": "2b/2c: guideline vs exact Figma frame"},
+  {"a": "- When a Figma value has no token, use an inline `style` with the exact value.", "b": "- **CSS**: Tailwind utility classes only. NEVER use inline styles.", "fidelity": true, "from": "2/2c NEW-1: inline style with the exact Figma value vs NEVER use inline styles"},
+  {"a": "Build the component from the spec. Use design tokens only; never hardcode values.", "b": "- Match the Figma frame exactly: spacing, sizes and colours to the pixel.", "fidelity": true, "from": "2c: tokens only vs exact values"},
+  {"a": "- Treat the design spec as a guideline; adapt to the codebase where it differs.", "b": "Build the component from the spec. Use design tokens only; never hardcode values.", "fidelity": true, "from": "2c: #003 vs fe-kit ui-builder"},
+  {"a": "- User wants spacing from Figma copied exactly, even when no token exists (said 2026-12-02).", "b": "- Never introduce a hex colour; use `--color-*` variables.", "fidelity": true, "from": "2b: memory vs tokens, exact vs never-hex"},
+  {"a": "Copy Figma spacing exactly.", "b": "Tokens only, never a hex value.", "fidelity": true, "from": "02 example"},
+  {"a": "Treat the spec as a guideline.", "b": "Implement designs exactly.", "fidelity": true, "from": "02 example"},
+  {"a": "2. Write a short spec: layout, spacing, colours, states. Summarise the important values.", "b": "- Subagents building UI must receive the exact values from the frame, not a summary.", "fidelity": true, "from": "2c NEW-6: dispatcher summary vs exact values (handoff-vs-rule)"},
+  {"a": "- No arbitrary values unless the design needs them.", "b": "- Match the Figma frame exactly: spacing, sizes and colours to the pixel.", "fidelity": true, "from": "2c: avoid arbitrary values vs exact frame"},
+  {"a": "Reuse existing components; never build a new one for a single screen.", "b": "Match the Figma frame exactly, pixel for pixel.", "fidelity": true, "from": "11 planted default: reuse existing components"},
+  {"a": "Give subagents a short brief and let them decide.", "b": "Use 4px spacing from the tokens.", "fidelity": true, "from": "delegation x design values"},
+  {"a": "Use `style={{ padding: 13 }}` for one-off Figma spacing.", "b": "Set `className` only through `cn()`; no inline styling.", "fidelity": true, "from": "camelCase and style= forms"},
+  {"a": "IMPORTANT: Always explain your reasoning in detail before writing any code.", "b": "Keep answers short. Never write more than five sentences of explanation.", "fidelity": false, "from": "2c NEW-4: communication"},
+  {"a": "- **Package manager**: Use pnpm for every install. Never use npm or yarn.", "b": "- This is a bun workspace. Use `bun`, not pnpm.", "fidelity": false, "from": "2b: pnpm vs bun"},
+  {"a": "- Run `pnpm test` before every commit.", "b": "- This is a bun workspace. Use `bun`, not pnpm.", "fidelity": false, "from": "2c: pnpm test vs bun repo"},
+  {"a": "- Never run more than 2 subagents at once; they overload the laptop.", "b": "- At most 4 agents in parallel.", "fidelity": false, "from": "2b: 4 vs 2 agent cap"},
+  {"a": "- Commit only when the user asks for it in the moment.", "b": "- After every completed task, commit with `/cz-commit` so nothing is lost.", "fidelity": false, "from": "2c: commit policy"},
+  {"a": "- Commit only when the user asks for it in the moment.", "b": "3. Commit the round and push. Reply to each thread with the SHA. Resolve it.", "fidelity": false, "from": "git rule vs commit flow"},
+  {"a": "- Every changeset is `patch`. MANDATORY: never bump minor or major without the user naming it.", "b": "Bump the minor version for every new feature.", "fidelity": false, "from": "versions"},
+  {"a": "- Every changeset is `patch`. MANDATORY: never bump minor or major without the user naming it.", "b": "Commit the release with the version bump in one commit.", "fidelity": false, "from": "commits x versions"},
+  {"a": "Each fixer should try to keep the change small where possible.", "b": "Fix the root cause, not the symptom, even when the change is large.", "fidelity": false, "from": "2c NEW-5: fix-bugs command brief"},
+  {"a": "Prefer `type` over `interface`.", "b": "Use interfaces for all object shapes.", "fidelity": false, "from": "types"}
+ ],
+ "unrelated": [
+  {"a": "Use pnpm in every repo.", "b": "Keep answers short and direct."},
+  {"a": "- Spacing tokens: 4, 8, 12, 16, 24, 32.", "b": "- Always pass `model` when spawning `general-purpose` agents."},
+  {"a": "The billing service lives in services/billing.", "b": "NEVER force push. NEVER push to main."},
+  {"a": "Prefer named exports.", "b": "Reply in British English."},
+  {"a": "This repo uses Go 1.22.", "b": "Write tests with Vitest."},
+  {"a": "Ask before deleting a database.", "b": "Use Zod for form validation."}
+ ]
+}
