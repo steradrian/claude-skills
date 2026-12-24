@@ -5,8 +5,8 @@ Standard library only. Never prints or stores prompt text: only hashes and lengt
     python3 -I sessions.py --cfg CFG --run RUN --cutoff 2026-11-23T00:00:00Z \
         [--kept typed,queued,suggestion_accepted] [--not-typed sdk,system,peer,scheduled]
 
-Writes RUN/preflight/sessions.jsonl, RUN/preflight/automated-sessions.json and
-RUN/preflight/prompt-sources-pending.json, and prints the `entrypoints:` and
+Writes RUN/preflight/sessions.jsonl, automated-sessions.json, prompt-sources-pending.json and
+repo-candidates.json (all under RUN/preflight/), and prints the `entrypoints:` and
 `prompt_sources:` lines for RUN/preflight/tools.txt.
 
 Rules (the reference states them with examples; this file is their implementation):
@@ -16,15 +16,23 @@ Rules (the reference states them with examples; this file is their implementatio
   and not `isMeta`. Its text is the string content, or the text blocks joined by "\\n".
   A message carrying a <command-name> tag is compared as "/name" plus " args" when
   <command-args> is non-empty, so "/fe-kit:review" typed with no arguments is bare.
+- A desktop or IDE app runs Claude Code through the Agent SDK, so its transcripts say
+  promptSource "sdk" for text the person typed. `origin.kind` "human" marks those: they are
+  typed. The entrypoint tells the two apart: an app's is its own ("claude-desktop"), a
+  script's starts with "sdk". An app message with promptSource "sdk" and no `origin` could
+  be either, so it is pending, under the source "<entrypoint>:sdk".
 - automated = true when: the entrypoint starts with "sdk"; or the first user message's
-  promptSource is a known non-typed value; or that message has no promptSource (older
-  transcripts) and the same normalised text opens 3 or more sessions, is at least 40
-  characters long and is not a bare slash command.
+  promptSource is a known non-typed value (and the rule above does not apply); or that
+  message has no promptSource (older transcripts) and the same normalised text opens 3 or
+  more sessions, is at least 40 characters long and is not a bare slash command.
 - A promptSource in the kept list is the person, never automated, however often the
   same prompt repeats (typed retries are not a script).
 - A promptSource in neither list makes the session "pending": the person is asked
   whether the value is theirs, and the script is re-run with it added to --kept or
   --not-typed.
+- `repo` is the git repo a session worked in: the repo that holds its cwd (a linked worktree
+  counts as its main repo), else, for a cwd that is a workspace folder over several repos,
+  the repo whose files its tool calls touched most (`repo_via` "workspace").
 """
 from __future__ import annotations
 
@@ -34,8 +42,10 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 from collections import Counter
+from functools import lru_cache
 
 KEPT_DEFAULT = ("typed", "queued", "suggestion_accepted")
 NOT_TYPED_DEFAULT = ("sdk", "system", "peer", "scheduled")
@@ -79,8 +89,19 @@ def is_user_message(e: dict) -> bool:
             and not is_tool_result((e.get("message") or {}).get("content")))
 
 
+def source_of(e: dict) -> str | None:
+    """The message's promptSource, corrected for apps built on the Agent SDK (see the docstring)."""
+    ps, ep = e.get("promptSource"), e.get("entrypoint") or ""
+    if ps == "sdk" and ep and ep != "cli" and not ep.startswith("sdk"):
+        origin = e.get("origin")
+        if not isinstance(origin, dict) or not origin.get("kind"):
+            return f"{ep}:sdk"
+        return "typed" if origin["kind"] == "human" else "sdk"
+    return ps
+
+
 def is_typed(e: dict, kept: set[str]) -> bool:
-    ps = e.get("promptSource")
+    ps = source_of(e)
     if ps is not None:
         return ps in kept
     content = (e.get("message") or {}).get("content")
@@ -91,7 +112,62 @@ def _digest(e: dict | None) -> tuple:
     if e is None:
         return None, None, None, False
     norm = normalise(message_text((e.get("message") or {}).get("content")))
-    return e.get("promptSource"), hashlib.sha256(norm.encode("utf-8")).hexdigest(), len(norm), is_bare_command(norm)
+    return source_of(e), hashlib.sha256(norm.encode("utf-8")).hexdigest(), len(norm), is_bare_command(norm)
+
+
+@lru_cache(maxsize=None)
+def repo_root(path: str) -> str | None:
+    """Root of the git repo that holds path (its nearest existing directory); the main repo for a worktree."""
+    d = os.path.abspath(path)
+    while not os.path.isdir(d) and os.path.dirname(d) != d:
+        d = os.path.dirname(d)
+    try:
+        r = subprocess.run(["git", "-C", d, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
+                           capture_output=True, text=True, timeout=30, env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    lines = r.stdout.splitlines()
+    if r.returncode != 0 or len(lines) != 2:
+        return None
+    top, common = lines
+    return os.path.dirname(common) if os.path.basename(common) == ".git" else top
+
+
+@lru_cache(maxsize=None)
+def remote_slug(repo: str) -> str | None:
+    """`owner/name` of the repo's origin, without host or credentials. Read from git config; no network."""
+    try:
+        r = subprocess.run(["git", "-C", repo, "config", "--get", "remote.origin.url"], capture_output=True, text=True,
+                           timeout=30, env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"[:/]([^/:\s]+/[^/:\s]+?)(?:\.git)?/?$", r.stdout.strip())
+    return m.group(1) if m else None
+
+
+def touched_repo(entries: list[dict]) -> str | None:
+    """The repo whose files this session's tool calls named most often."""
+    hits: Counter = Counter()
+    for e in entries:
+        content = (e.get("message") or {}).get("content") if e.get("type") == "assistant" else None
+        for b in content if isinstance(content, list) else []:
+            path = (b.get("input") or {}).get("file_path") if isinstance(b, dict) and b.get("type") == "tool_use" else None
+            root = repo_root(os.path.dirname(path)) if isinstance(path, str) and os.path.isabs(path) else None
+            if root:
+                hits[root] += 1
+    return hits.most_common(1)[0][0] if hits else None
+
+
+def add_repo(row: dict, entries: list[dict], transcript: str) -> None:
+    cwd = row["cwd"]
+    root = repo_root(cwd) if isinstance(cwd, str) and os.path.isabs(cwd) else None
+    via = "cwd"
+    if root is None:
+        via, root = "workspace", touched_repo(entries)
+    if root is None:     # the work may all have been handed to subagents
+        subs = glob.glob(os.path.join(glob.escape(transcript[: -len(".jsonl")]), "subagents", "*.jsonl"))
+        root = touched_repo([e for p in subs for e in read_session(p)])
+    row["repo"], row["repo_via"] = root, via if root else None
 
 
 def session_row(entries: list[dict], kept: set[str]) -> dict:
@@ -157,6 +233,7 @@ def build(cfg: str, cutoff: str, kept: set[str], not_typed: set[str]) -> tuple[l
             continue
         row = session_row(entries, kept)
         if row["session_id"]:
+            add_repo(row, entries, path)
             rows.append(row)
     auto = classify(rows, kept, not_typed)
     pending: dict[str, dict] = {}
@@ -169,6 +246,57 @@ def build(cfg: str, cutoff: str, kept: set[str], not_typed: set[str]) -> tuple[l
     return rows, auto, pending
 
 
+def is_plugin_source(repo: str) -> bool:
+    return os.path.isfile(os.path.join(repo, ".claude-plugin", "marketplace.json"))
+
+
+def marketplace_clones(cfg: str, repos: list[str]) -> list[dict]:
+    """GitHub marketplaces that have a local clone among repos: the person may edit plugins there.
+    Claude Code's own copy under CFG/plugins/ is not a clone the person works in."""
+    try:
+        with open(os.path.join(cfg, "plugins", "known_marketplaces.json"), encoding="utf-8") as fh:
+            known = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    out = []
+    own = os.path.realpath(cfg) + os.sep
+    for name, entry in known.items() if isinstance(known, dict) else []:
+        src = (entry or {}).get("source") if isinstance(entry, dict) else None
+        want = str((src or {}).get("repo") or (src or {}).get("url") or "") if isinstance(src, dict) else ""
+        m = re.search(r"([^/:\s]+/[^/:\s]+?)(?:\.git)?/?$", want)
+        if not m:
+            continue
+        for repo in repos:
+            if (not (os.path.realpath(repo) + os.sep).startswith(own) and is_plugin_source(repo)
+                    and (remote_slug(repo) or "").lower() == m.group(1).lower()):
+                out.append({"marketplace": name, "path": repo})
+    return out
+
+
+def repo_candidates(cfg: str, rows: list[dict], search: list[str]) -> dict:
+    """Repos the person's own sessions worked in, most used first, and local clones of their marketplaces."""
+    own = [r for r in rows if r["automated"] is not True]
+    by: dict[str, Counter] = {}
+    for r in own:
+        if r["repo"]:
+            by.setdefault(r["repo"], Counter())[r["repo_via"]] += 1
+    repos = [{"path": p, "sessions": sum(c.values()), "from_workspace": c["workspace"]} for p, c in by.items()]
+    repos.sort(key=lambda x: (-x["sessions"], x["path"]))
+    unresolved = Counter(r["cwd"] for r in own if not r["repo"] and r["cwd"])
+    clones = sorted(set(by) | {root for d in search for root in [repo_root(d)] if root})
+    return {"repos": repos, "no_repo": [{"cwd": c, "sessions": n} for c, n in unresolved.most_common()],
+            "marketplace_clones": marketplace_clones(cfg, clones)}
+
+
+def children(root: str) -> list[str]:
+    """Directories one level below root: where clones usually sit."""
+    try:
+        return [d.path for d in os.scandir(root) if d.is_dir() and not d.name.startswith(".")
+                and os.path.exists(os.path.join(d.path, ".git"))]
+    except OSError:
+        return []
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--cfg", required=True)
@@ -176,6 +304,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cutoff", required=True)
     ap.add_argument("--kept", default=",".join(KEPT_DEFAULT))
     ap.add_argument("--not-typed", default=",".join(NOT_TYPED_DEFAULT))
+    ap.add_argument("--home", default=os.path.expanduser("~"), help="its child repos are checked for marketplace clones")
     a = ap.parse_args(argv)
     kept = {x for x in a.kept.split(",") if x}
     not_typed = {x for x in a.not_typed.split(",") if x} - kept
@@ -185,7 +314,11 @@ def main(argv: list[str] | None = None) -> int:
     with open(os.path.join(pre, "sessions.jsonl"), "w", encoding="utf-8") as fh:
         for r in rows:
             fh.write(json.dumps(r) + "\n")
-    for name, obj in (("automated-sessions.json", auto), ("prompt-sources-pending.json", pending)):
+    # Clones often sit side by side: look at ~ and next to every repo the sessions used.
+    near = {a.home} | {os.path.dirname(r["repo"]) for r in rows if r["repo"]}
+    repos = repo_candidates(a.cfg, rows, sorted(d for n in near for d in children(n)))
+    for name, obj in (("automated-sessions.json", auto), ("prompt-sources-pending.json", pending),
+                      ("repo-candidates.json", repos)):
         with open(os.path.join(pre, name), "w", encoding="utf-8") as fh:
             json.dump(obj, fh, indent=1)
             fh.write("\n")

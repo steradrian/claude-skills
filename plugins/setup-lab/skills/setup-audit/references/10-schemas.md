@@ -12,8 +12,9 @@ RUN/                          LAB/runs/<run-id>/ (LAB defaults to CFG/setup-lab/
   preregistration.yaml        thresholds and sizes; frozen at G6 (template)
   log.md                      append-only decisions and deviations, dated
   baseline.json               post-hygiene config: items, units, hashes, each SRC worktree branch/HEAD
-  gates/G<n>.json             gatecheck.py output per gate (schema below)
-  backup/                     P0: files.txt, manifest.sha256, config.tar.gz (mode 600),
+  gates/G<n>.json             gatecheck.py output per gate (schema below); G0.draft.json is a
+                              dry run on the unconfirmed config, never a pass
+  backup/                     P0: files.txt, links.txt, manifest.sha256, config.tar.gz (mode 600),
                               claude-json-mcp.sha256, verify.txt, per SRC: src-<sid>-head.txt,
                               src-<sid>-uncommitted.patch, src-<sid>-untracked.tar.gz
                               (or src-none.txt)
@@ -21,10 +22,13 @@ RUN/                          LAB/runs/<run-id>/ (LAB defaults to CFG/setup-lab/
   preflight/                  tools.txt, model-mix.json, sessions.jsonl,
                               automated-sessions.json, prompt-sources-pending.json,
                               project-files.json, instruction-files.json, agent-names.txt,
-                              flows.json, setup-shape.json, secret-scan.json (counts and
-                              locations only, never values; email locations in
-                              personal_locations; instruction_files_read true once
-                              re-run after 0.2)
+                              repo-candidates.json, loaded-instructions.json,
+                              flows.json, flow-credit.json, setup-shape.json,
+                              secret-scan.json (counts and locations only, never values;
+                              high-entropy hits per file in high_entropy_files, emails per
+                              file in personal_locations; instruction_files_read true once
+                              re-run after 0.2), secret-scan.json.cache.jsonl (finished
+                              shards, so a scan can resume)
   inventory/                  items.jsonl, usage.json, usage-events.jsonl, usage-raw.txt,
                               usage-commands-raw.txt,
                               usage-spotcheck.md, token-costs.md, plugin-costs-*.jsonl,
@@ -48,7 +52,8 @@ RUN/                          LAB/runs/<run-id>/ (LAB defaults to CFG/setup-lab/
                               scaffold-check.jsonl, drops.jsonl, redaction-rescan.txt,
                               sets.md, heldout.lock
   harness/                    *.py (the shipped scripts/*.py: gatecheck, analyze, sessions,
-                              secret_scan, instruction_files, backup_verify, plugin_costs,
+                              transcript_facts, secret_scan, instruction_files,
+                              backup_files, backup_verify, plugin_costs,
                               feasibility, contradiction_pairs, scrub_summary; then redact.py,
                               integrity.py, …), tests/,
                               acceptance/T*.md, deviations.md, sandbox.md, p6-cost.md,
@@ -107,7 +112,7 @@ the person — and never a secret. Written in P0 (`01-preflight-inventory.md`).
 | `config.paths.claude_json` | P0.2, detected | Claude Code's global state file (`CLAUDE_JSON`) |
 | `config.paths.lab` | P0.1 | `LAB`; default `CFG/setup-lab/`; outside every git repo |
 | `config.paths.cache` | P0.2, detected per OS | `CACHE`, shared across runs; entries under `deps/<lockfile-hash>/` |
-| `config.instructions.shared_files` | P0.2, detected and asked | `<id>: {path, read_by, relation, loaded_by_claude}`; `relation` ∈ `shared \| copy \| claude-only`, the person's answer; `loaded_by_claude` is `true` when Claude Code loads the file (symlink, import, parent directory), `false` for a copy only another tool reads |
+| `config.instructions.shared_files` | P0.2, detected and asked | `<id>: {path, read_by, relation, loaded_by_claude}`; `relation` ∈ `shared \| copy \| claude-only`, the person's answer; `loaded_by_claude` is `true` when Claude Code loads the file (symlink, import, parent directory, or the detected `AGENTS.md` rule, 01 §0.2), `false` for a copy only another tool reads |
 | `config.plugin_sources` | P0.2, from marketplace config, confirmed | `<id>: {path, marketplace, plugins}`, one per local plugin source repo (`SRC`); empty when the person has none |
 | `config.repos` | P0.2 and P0.8, detected, confirmed | `<id>: {path, stack, build_cache, restore, checks: {<name>: <command>}, detected_from, no_checks, no_restore, snapshot_of}`; `path` is a git work tree; `no_checks` holds the person's words when `checks` is empty; `restore: none` (and `build_cache: none`) with the person's words in `no_restore` when there is nothing to restore; `snapshot_of` is the person's own folder when `path` is a snapshot under `LAB/snapshots/` (P0.2): parents, session matching and the scrubber's banned names use it; `setup: deferred` in place of `stack`, `build_cache`, `restore` and `checks` until the mode needs them (P0.5; G1 refuses it for `partial` and `full`); `restore` and `build_cache` may hold the literal `<hash>`, which `run.py` fills with the lockfile hash, and no other placeholder |
 | `config.budget.ceiling_usd` | P0.5, asked | hard ceiling for the whole run; `0` is valid and means triage-only (no headless runs) |
@@ -155,6 +160,45 @@ entry, with empty lists when it has nothing.
 `parents` lists instruction files in a repo's parent directories (up to and including
 `~` when the repo is under it). Each file appears once, with every repo it applies
 to; `tracked` is `null` because the file is in no repo's git.
+
+`AGENTS.md` files that Claude Code loads by the detected rule (01 §0.2) are listed like
+`CLAUDE.md`: the repo's own in `instructions`, one above it in `parents`.
+
+## `preflight/loaded-instructions.json`
+
+Written by `scripts/transcript_facts.py collect` in P0.1, from the records Claude Code
+keeps of the instruction files it loaded (paths only, no content).
+
+```json
+{"installed_version": "2.1.357",
+ "agents_md": {"behaviour": "fallback | always | not-loaded | unknown", "evidence_version": "2.1.357",
+               "records": {"fallback": 4}, "on_installed_version": true},
+ "files": [{"path": "/Users/me/AGENTS.md", "sessions": 88, "last_seen": "2026-12-20T09:00:00Z",
+            "last_version": "2.1.355"}]}
+```
+
+## `preflight/model-mix.json`
+
+Written by the same command. `propose` is `null` when the person must choose.
+
+```json
+{"rule": "…", "recent_days": 14, "models": {"claude-opus-5-5": {"messages": 900, "share": 0.9}},
+ "recent": {"claude-opus-5-6": {"messages": 100, "share": 1.0}}, "last_sessions": {"claude-opus-5-6": 5},
+ "propose": null,
+ "effort": {"model": "claude-opus-5-6", "levels": {"high": {"messages": 100, "share": 1.0}},
+            "recent": {"high": {"messages": 100, "share": 1.0}}, "sessions_with_a_switch": 0, "propose": "high"}}
+```
+
+## `preflight/repo-candidates.json`
+
+Written by `scripts/sessions.py`. `from_workspace` counts sessions started in a folder
+that is not a repo and credited to the repo they touched most; `no_repo` lists the rest.
+
+```json
+{"repos": [{"path": "/abs/work/api", "sessions": 7, "from_workspace": 2}],
+ "no_repo": [{"cwd": "/abs/work", "sessions": 3}],
+ "marketplace_clones": [{"marketplace": "acme", "path": "/abs/acme-skills"}]}
+```
 
 ## `preflight/instruction-files.json`
 
@@ -274,7 +318,8 @@ settings file that registers it and `sha256` the hash of the hook entry.
 ```
 
 Every flow type in `fidelity.flow_types` has at least one row: a found flow, or a
-`not found` row. `calls.main` counts `Agent`/`Task` calls on the main thread
+`not found` row. `calls` holds the calls credited to the flow (`flow-credit.json`);
+`calls.main` counts `Agent`/`Task` calls on the main thread
 (`isSidechain: false`); `calls.sidechain` counts calls from inside subagents.
 
 ## `preflight/sessions.jsonl`
@@ -285,12 +330,14 @@ Every flow type in `fidelity.flow_types` has at least one row: a found flow, or 
  "entrypoint": "cli", "first_typed_prompt_source": "typed",
  "first_typed_sha256": "…", "first_typed_chars": 214,
  "first_user_prompt_source": "typed", "first_user_sha256": "…", "first_user_chars": 214,
- "first_user_is_bare_command": false, "automated": false}
+ "first_user_is_bare_command": false, "automated": false,
+ "repo": "/Users/…/repo", "repo_via": "cwd | workspace | null"}
 ```
 
 Written by `scripts/sessions.py` (`01-preflight-inventory.md` §0.1 step 6, which
 gives the rules with examples). `automated` ∈ `true | false | "pending"`; `pending`
-means the first user message has a `promptSource` in neither list, and G0 fails
+means the first user message has a prompt source in neither list (`<entrypoint>:sdk`
+for an app message without an `origin`), and G0 fails
 until the person has answered and the script has been re-run. Hashes are of the
 normalised text: a `<command-name>` message is `/name` plus ` args`, and a block-list
 `content` is its `text` blocks joined with `\n`. No prompt text is stored here; P5.1

@@ -44,8 +44,9 @@ web search). When local evidence cannot decide, ask the person.
    exist, copy `templates/audit-config.yaml` there; it is the draft 0.9 fills in.
    Create an empty `log.md`. Use `umask 077` for everything under `LAB`.
 3. Copy every `scripts/*.py` from this skill into `RUN/harness/` (`SKILL.md` rule 7):
-   `gatecheck.py`, `analyze.py`, `sessions.py` (step 6), `secret_scan.py` (step 8),
-   `instruction_files.py` (0.2), `backup_verify.py` (0.3), `plugin_costs.py` (1.2),
+   `gatecheck.py`, `analyze.py`, `sessions.py` (step 6), `transcript_facts.py`
+   (step 7, 0.7, 1.3), `secret_scan.py` (step 8), `instruction_files.py` (0.2),
+   `backup_files.py` and `backup_verify.py` (0.3), `plugin_costs.py` (1.2),
    `feasibility.py` (0.5, 1.6), `contradiction_pairs.py` (P2.5) and `scrub_summary.py`. `gatecheck.py` ships with
    the G0, G1 and G2 checks; add each later gate's checks to its `GATES` table before
    that gate runs.
@@ -91,8 +92,9 @@ web search). When local evidence cannot decide, ask the person.
    It reads the main transcripts (`CFG/projects/*/*.jsonl`; subagent files excluded)
    and writes `RUN/preflight/sessions.jsonl` (one row per session, schema in
    `10-schemas.md`; hashes and lengths only, never text),
-   `RUN/preflight/automated-sessions.json` (`{"<session_id>": "<reason>"}`) and
-   `RUN/preflight/prompt-sources-pending.json`. It prints exactly two lines on stdout,
+   `RUN/preflight/automated-sessions.json` (`{"<session_id>": "<reason>"}`),
+   `RUN/preflight/prompt-sources-pending.json` and `RUN/preflight/repo-candidates.json`
+   (0.2 uses it for repos and marketplace clones). It prints exactly two lines on stdout,
    for `RUN/preflight/tools.txt`: `entrypoints: cli=50, sdk-cli=12` and
    `prompt_sources: typed=40, sdk=12, absent=8, dictation=2` (session counts by the
    first user message's `promptSource`), so `>> tools.txt` is safe. A summary line
@@ -110,9 +112,15 @@ web search). When local evidence cannot decide, ask the person.
      `<command-args>` text when that is non-empty. So
      `<command-message>fe-kit:review</command-message><command-name>/fe-kit:review</command-name>`
      is `/fe-kit:review`, a bare slash command.
-   - **Typed message.** A user message is typed when its `promptSource` is in the
-     kept list (default `typed`, `queued`, `suggestion_accepted`). Older transcripts
-     lack `promptSource`. There, a message is typed when its `content` is a string
+   - **App sessions.** The desktop app and other apps run Claude Code through the
+     Agent SDK, so they record `promptSource: sdk` for text the person typed. Their
+     `entrypoint` is their own (`claude-desktop`), not `sdk…`, and `origin.kind` is
+     `human` on what the person wrote: the script counts those messages as `typed`. An
+     app message with `promptSource: sdk` and no `origin` can be either; its source is
+     recorded as `<entrypoint>:sdk` and the session is `pending`.
+   - **Typed message.** A user message is typed when its `promptSource`, corrected as
+     above, is in the kept list (default `typed`, `queued`, `suggestion_accepted`).
+     Older transcripts lack `promptSource`. There, a message is typed when its `content` is a string
      with no `<command-name>`, `<local-command-stdout>` or `<local-command-caveat>`
      tag; otherwise slash-command output would pass for a typed prompt. Document the
      kept values in `RUN/tasks/extraction.md`; P5.1 uses this rule.
@@ -120,7 +128,9 @@ web search). When local evidence cannot decide, ask the person.
    | First user message, or session | `automated` | Example |
    |---|---|---|
    | `entrypoint` starts with `sdk` (`sdk-cli`, `sdk-py`, `sdk-ts`, …) | `true` | a Stop hook that runs `claude -p` after every session |
-   | `promptSource` is a known non-typed value: `sdk`, `system`, `peer`, `scheduled` | `true` | a script built on the Agent SDK, whatever its entrypoint |
+   | `promptSource` is a known non-typed value: `sdk`, `system`, `peer`, `scheduled` | `true` | a script built on the Agent SDK |
+   | app entrypoint, `promptSource: sdk`, `origin.kind: human` | `false` | a prompt typed in the desktop app |
+   | app entrypoint, `promptSource: sdk`, no `origin` | `pending` (`claude-desktop:sdk`) | an older desktop session, or a scheduled one |
    | `promptSource` is in the kept list | `false`, however often the same text repeats | the person retried the same 120-character design prompt in 4 sessions: 4 human sessions |
    | `promptSource` is in neither list | `pending` | `dictation` |
    | no `promptSource`, and the same normalised text opens ≥ 3 sessions, is ≥ 40 characters, and is not a bare slash command | `true` | a cron job running the same long prompt with entrypoint `cli` |
@@ -140,46 +150,55 @@ web search). When local evidence cannot decide, ask the person.
    repo list and the task bank describe a script, not the person. Automated sessions
    are excluded from the model mix, the repo list (0.2), the repo facts sheet (P2.3)
    and the task bank (P5); usage counts (1.3) report them separately.
-7. **Model to test.** Results hold only for the model tested, so measure what the
-   person actually uses; `settings.json.model` is often an alias and is not enough.
-   Count unique assistant messages (by `message.id`; one message is stored as several
-   entries, one per content block) on the main thread, outside automated sessions:
+7. **Model to test, usage events, loaded instruction files.** One pass over the
+   transcripts gives all three. Run it once no session is `pending` (again if the
+   automated list changes); do not write your own:
 
    ```bash
-   find "$CFG/projects" -name '*.jsonl' -print0 | xargs -0 cat \
-   | jq -R -r --arg c "$CUTOFF" --arg w1 "$WORK_ROOT" --arg w2 "$WORK_ROOT_REAL" \
-       --slurpfile auto "$RUN/preflight/automated-sessions.json" '
-       fromjson? | select(.type=="assistant" and (.timestamp // "") >= $c)
-       | select((.isSidechain // false) | not)
-       | select((.cwd // "") as $d | ($d | startswith($w1)) or ($d | startswith($w2)) | not)
-       | select($auto[0][.sessionId // ""] | not)
-       | [(.message.id // empty), (.message.model // empty)] | select(length == 2) | @tsv' \
-   | sort -u | cut -f2 | grep '^claude-' | sort | uniq -c | sort -rn
+   python3 -I "$RUN/harness/transcript_facts.py" collect --cfg "$CFG" --run "$RUN" \
+     --cutoff "$CUTOFF" --claude-version "$(claude --version | cut -d' ' -f1)" \
+     --exclude-cwd "$WORK_ROOT" --exclude-cwd "$WORK_ROOT_REAL"
    ```
 
    `WORK_ROOT="${TMPDIR%/}/setup-lab/"` and `WORK_ROOT_REAL` is the same directory
    through `realpath` (on macOS `$TMPDIR` is under `/var`, which resolves to
    `/private/var`): the harness's own runs live there. Excluding by that prefix, not by
    any `cwd` that contains `/setup-lab/`, keeps the person's own sessions in a folder
-   of that name (a checkout of this plugin, or `LAB` itself).
+   of that name (a checkout of this plugin, or `LAB` itself). It writes
+   `RUN/preflight/model-mix.json` (its path goes in `state.json.env.model_mix`),
+   `RUN/inventory/usage-events.jsonl` (0.7, 1.3) and
+   `RUN/preflight/loaded-instructions.json` (0.2).
 
-   Write `RUN/preflight/model-mix.json` (full model IDs and shares; its path goes in
-   `state.json.env.model_mix`). If one model has at least 70% of messages, propose
-   it; otherwise ask which to test. Do not assume any particular model or tier is the
-   person's default. Record the full ID in `state.json.env.main_model`.
-   **Effort** is `modelSettings["<model id>"].effortLevel` from `CFG/settings.json`
-   if set, else the top-level `effortLevel`. If neither is set, read the default
-   from the CLI itself: `claude --help` describes the `--effort` option, and its text
-   states the default level. Pin that level, record `effort_source` as
-   `cli-default`, and save the option's help text, its lines joined with one space, to
-   `RUN/preflight/tools.txt` (`effort_help: <the help text, verbatim>`). If the help
-   text names no default (for example it lists only `(low, medium, high, xhigh, max)`),
-   effort needs a question. Transcripts do not record effort, so first measure
-   switching from `CFG/history.jsonl` over the window: the person switches effort
-   often when there are 2 or more distinct `/effort` arguments, or 3 or more
-   `/effort` commands. Ask **one** question when either holds (no default in the help
-   text, or frequent switching): "Which effort level should the audit test?", with
-   the `/effort` counts shown and "I never chose one" as an answer. Never ask twice.
+   **Model.** Results hold only for the model tested, so measure what the person
+   actually uses; `settings.json.model` is often an alias and is not enough. The counts
+   are unique assistant messages on the main thread, outside automated sessions.
+   `propose` in `model-mix.json` names a model only when it has at least 70% of the
+   whole window **and** of the last 14 days, and most of the last 5 sessions ended on
+   it. Then propose it, showing both shares. When `propose` is `null`, the person is
+   split between models or moving to another one: ask which to test, showing for each
+   model its share of the window, its share of the last 14 days and the last 5
+   sessions. Do not assume any particular model or tier is the person's default. Record
+   the full ID in `state.json.env.main_model`.
+
+   **Effort.** Recent Claude Code versions record the effort level on every assistant
+   message; `effort` in `model-mix.json` counts it for the model it names, over the
+   window and the last 14 days, with the number of sessions that switched level. If the
+   person chose another model, re-run `collect` with `--model <that ID>` first. Do not count
+   `/effort` commands: `history.jsonl` keeps the bare command without its argument.
+   Take the first row that applies:
+
+   | Evidence | Record |
+   |---|---|
+   | `effort.propose` names a level (70% of the window and of the last 14 days) | that level; `effort_source` is `model-setting` or `setting` when `modelSettings["<model id>"].effortLevel` or the top-level `effortLevel` in `CFG/settings.json` says the same, else `person`, after they confirm it |
+   | Levels are recorded but `effort.propose` is `null` | ask, showing both shares and the switches, **even when a default is set**: a person who switches often does not work at the default |
+   | No level recorded (older transcripts), a setting exists | the setting; `effort_source` `model-setting` or `setting` |
+   | No level recorded, no setting, and the `--effort` text in `claude --help` names a default | that default; `effort_source` `cli-default` |
+   | None of these | ask |
+
+   Save the help text of `--effort`, its lines joined with one space, to
+   `RUN/preflight/tools.txt` (`effort_help: <the help text, verbatim>`). Ask at most
+   **one** question: "Which effort level should the audit test?", with "I never chose
+   one" as an answer.
    If they never chose one (common for a new user), do not guess one: record `effort`
    as `default` and `effort_source` as `unpinned`. Harness runs then pass no
    `--effort`, so both arms get the same CLI default; `state.json.env.claude_version`
@@ -197,8 +216,15 @@ web search). When local evidence cannot decide, ask the person.
    ```bash
    python3 -I "$RUN/harness/secret_scan.py" scan --out "$RUN/preflight/secret-scan.json" \
      --transcripts "$CFG/projects" --history "$CFG/history.jsonl" \
-     --instruction-files "$RUN/preflight/instruction-files.json"
+     --instruction-files "$RUN/preflight/instruction-files.json" --max-seconds 480
    ```
+
+   It scans in parallel (half the cores, at low priority; `--jobs` changes that) and
+   needs a few minutes for several GB. Exit code 3 means the time was up: run the same
+   command again, as often as needed; it continues from `secret-scan.json.cache.jsonl`,
+   which holds counts and line numbers only. Give the command a timeout above
+   `--max-seconds`, or run it in the background without that option. The re-run after
+   0.2 reads only files that are new or changed.
 
    On the first run that file does not exist yet: the script warns, scans
    transcripts and history, and writes `instruction_files_read: false`. The re-run
@@ -206,10 +232,12 @@ web search). When local evidence cannot decide, ask the person.
 
    It looks for private keys, Anthropic, OpenAI, GitHub, AWS and Slack tokens, JWTs,
    URLs with a password, `*_KEY=`/`*_TOKEN=`-style lines, and, as a fallback,
-   long high-entropy strings. It writes counts by kind and locations (file, line,
-   kind) — never a value — and counts emails as personal data, with their locations in
-   `personal_locations` so the person can find them. If it finds anything,
-   tell the person at G0: how many of each kind, in which files, and which kinds to
+   long high-entropy strings outside encoded media. It writes counts by kind and
+   locations (file, line, kind) — never a value. High-entropy hits are counted per file
+   in `high_entropy_files`, highest first, and emails, as personal data, per file in
+   `personal_locations`. Lists are capped (`omitted` says by how much); the counts are
+   complete. If it finds anything, tell the person at G0: how many of each kind, in
+   which files (for `high-entropy`, the top files only), and which kinds to
    rotate (`rotate` in the output; for `high-entropy` hits, ask them to check whether
    the string is a secret). Never open, quote or copy a hit to show it. Record their
    answer in `state.json.approvals` (`topic: secrets`). The hits stay on their disk
@@ -231,13 +259,13 @@ another machine.
 | Cache location | macOS `~/Library/Caches/setup-lab`; Linux `${XDG_CACHE_HOME:-$HOME/.cache}/setup-lab` | `config.paths.cache` |
 | User instructions | `CFG/CLAUDE.md`, `CFG/rules/**/*.md` if present, and every file reached from them (below) | inventory (P1); `RUN/preflight/instruction-files.json` |
 | Organization-managed settings and instructions | `managed-settings.json` and `CLAUDE.md` in the managed directory for the OS: `/Library/Application Support/ClaudeCode/` on macOS; `/etc/claude-code/` on Linux and WSL. This path is fixed by the OS: `CLAUDE_CONFIG_DIR` and `HOME` do not move it. For a dry run on a fake machine, set `SETUP_LAB_MANAGED_DIR` to a fake directory and read that instead; never set it in a real audit. Look only on disk; no network. If the directory does not exist, record "none". | inventory, read-only: listed, never changed or ablated, because the organization owns them |
-| Project instructions | `CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules/**` in each repo in scope, every `CLAUDE.md` or `CLAUDE.local.md` in the repo's subdirectories (Claude Code loads these when it works in that directory), and every file reached from them (below). Find nested ones with `find <repo> \( -name node_modules -o -name .git -o -name .venv -o -name venv -o -name vendor -o -name target -o -name dist -o -name build -o -name __pycache__ \) -prune -o \( -name CLAUDE.md -o -name CLAUDE.local.md \) -print` (the same directory list `gatecheck.py` prunes; build output such as `dist/CLAUDE.md` is generated, not instructions). | inventory; `RUN/preflight/project-files.json` |
-| Parent instructions | `CLAUDE.md` and `CLAUDE.local.md` in each repo's parent directories (for a snapshot, its `snapshot_of` folder's parents): up to and including `~` when the repo is under `~`, else up to `/` (not included). Never a file under `LAB`, and never `CFG/CLAUDE.md`, which is user-level. One file can apply to several repos; it is listed once. | `parents` list in `RUN/preflight/project-files.json` |
+| Project instructions | `CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules/**` in each repo in scope, every `CLAUDE.md` or `CLAUDE.local.md` in the repo's subdirectories (Claude Code loads these when it works in that directory), the repo's own `AGENTS.md` when Claude Code loads it (below), and every file reached from them (below). Find nested ones with `find <repo> \( -name node_modules -o -name .git -o -name .venv -o -name venv -o -name vendor -o -name target -o -name dist -o -name build -o -name __pycache__ \) -prune -o \( -name CLAUDE.md -o -name CLAUDE.local.md \) -print` (the same directory list `gatecheck.py` prunes; build output such as `dist/CLAUDE.md` is generated, not instructions). | inventory; `RUN/preflight/project-files.json` |
+| Parent instructions | `CLAUDE.md` and `CLAUDE.local.md`, and `AGENTS.md` when Claude Code loads it (below), in each repo's parent directories (for a snapshot, its `snapshot_of` folder's parents): up to and including `~` when the repo is under `~`, else up to `/` (not included). Never a file under `LAB`, and never `CFG/CLAUDE.md`, which is user-level. One file can apply to several repos; it is listed once. | `parents` list in `RUN/preflight/project-files.json` |
 | Project skills, agents, commands | In each repo in scope: `.claude/skills/*/SKILL.md`, `.claude/agents/*.md`, `.claude/commands/**/*.md`. For each file, record whether git tracks it (`GIT_OPTIONAL_LOCKS=0 git -C <repo> ls-files --error-unmatch <file>`): a tracked file is shared with everyone who uses the repo. | inventory; `RUN/preflight/project-files.json` |
 | Auto-memory | `find "$CFG/projects" -path '*/memory/*.md' -type f` | inventory |
 | Plugins and marketplaces | `CFG/settings.json` `.enabledPlugins` and `.extraKnownMarketplaces`; `CFG/plugins/installed_plugins.json`; `CFG/plugins/known_marketplaces.json`. Inspect the files' shape first; it changes between versions. The setup-lab plugin itself, loaded for this session only (`SKILL.md` §Locations), is the auditor: leave it out of the inventory. | inventory |
-| Local plugin source repos | From the marketplace config, not from a fixed path: each marketplace whose source is a local directory (a `directory` or `path` source), resolved to its git root (`git -C <dir> rev-parse --show-toplevel`); its plugins from that directory's `.claude-plugin/marketplace.json`. If at least one plugin is enabled, ask the person whether they edit any installed plugin from a clone elsewhere, and add it; with no plugin enabled, skip the question. None is a normal answer: plugin items are then audited from the installed copy. | `config.plugin_sources.<id>`: `path`, `marketplace`, `plugins` |
-| Instruction files other tools read | At `~` and in each repo in scope: `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/`, `.windsurfrules`, `.github/copilot-instructions.md`; symlinks between any of them and a `CLAUDE.md` (`ls -l`, `readlink`); `@AGENTS.md`-style imports in a `CLAUDE.md`; other tools' config directories (`~/.codex`, `~/.gemini`, `~/.cursor`, …) by presence only. Ask the person about every file found here, whether Claude Code loads it or not (below). Claude Code loads it when it is a `CLAUDE.md` symlink target, is imported, or is in `instruction-files.json`. | `config.instructions.shared_files.<id>`: `path`, `read_by`, `relation`, `loaded_by_claude` |
+| Local plugin source repos | From the marketplace config, not from a fixed path: each marketplace whose source is a local directory (a `directory` or `path` source), resolved to its git root (`git -C <dir> rev-parse --show-toplevel`); its plugins from that directory's `.claude-plugin/marketplace.json`. A marketplace installed from GitHub can have a local clone too: `marketplace_clones` in `repo-candidates.json` lists each repo near the person's work whose `origin` is that marketplace's repo (read from git config; never Claude Code's own copy under `CFG/plugins/`). Propose each as a source, and ask whether that is where they edit the plugin. When it lists none and at least one plugin is enabled, ask whether they edit an installed plugin from a clone elsewhere; with no plugin enabled, skip the question. None is a normal answer: plugin items are then audited from the installed copy. | `config.plugin_sources.<id>`: `path`, `marketplace`, `plugins` |
+| Instruction files other tools read | At `~` and in each repo in scope: `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/`, `.windsurfrules`, `.github/copilot-instructions.md`; symlinks between any of them and a `CLAUDE.md` (`ls -l`, `readlink`); `@AGENTS.md`-style imports in a `CLAUDE.md`; other tools' config directories (`~/.codex`, `~/.gemini`, `~/.cursor`, …) by presence only. Ask the person about every file found here, whether Claude Code loads it or not (below). Claude Code loads it when it is a `CLAUDE.md` symlink target, is imported, is in `instruction-files.json` as a root or import, or is an `AGENTS.md` that the detected rule loads (below). | `config.instructions.shared_files.<id>`: `path`, `read_by`, `relation`, `loaded_by_claude` |
 | Hooks | `.hooks` in `CFG/settings.json`, `CFG/settings.local.json`, each repo in scope's `.claude/settings.json` and `.claude/settings.local.json`, enabled plugins' `hooks.json`, managed settings | inventory; project files in `RUN/preflight/project-files.json` |
 | Permissions | `.permissions.allow/deny/ask` in the same files | inventory |
 | MCP servers and connectors | `mcpServers` in `CLAUDE_JSON` (top level and under `projects`), each repo in scope's `.mcp.json`, enabled plugins' manifests, and the connectors this session lists by name. The connector list belongs to the auditing session and can differ by working directory: record the session's `cwd` next to it. For a dry run on a fake machine, `SETUP_LAB_CONNECTORS` overrides the session's list (a comma-separated list of names, or `none`), as `SETUP_LAB_MANAGED_DIR` does for managed settings; never set it in a real audit. | inventory; `.mcp.json` paths in `RUN/preflight/project-files.json` |
@@ -246,6 +274,27 @@ another machine.
 | Repos in scope | Below | `config.repos.<id>.path` |
 | Stack, dependency restore and checks per repo | 0.8 | `config.repos.<id>` |
 | Delegation flows | 0.7 | `config.flows.fidelity` |
+
+**`AGENTS.md`.** Whether Claude Code loads it is a fact about the installed version,
+so read it from `RUN/preflight/loaded-instructions.json` (0.1 step 7) and assume
+nothing. Claude Code records in each transcript which instruction files it loaded; the
+script derives `agents_md.behaviour` from the newest version that shows it:
+
+| `behaviour` | Which `AGENTS.md` files are loaded |
+|---|---|
+| `fallback` | For a session in a directory with no `CLAUDE.md` in it or in any parent (`CFG/CLAUDE.md` does not count): every `AGENTS.md` in that directory and its parents. One `CLAUDE.md` anywhere on that path switches all of them off, unless it imports them |
+| `always` | Every `AGENTS.md` in the directory and its parents |
+| `not-loaded` | None, unless imported or a symlink target |
+| `unknown` | No transcript shows it. Treat them as in `fallback` for listing and backup, and ask the person to run `/context` in one such repo and say whether the file is listed |
+
+If `on_installed_version` is `false`, tell the person which version the evidence is
+from and confirm it the same way. Apply the rule per repo in scope: the repo's own
+`AGENTS.md` goes in its `instructions`, one above it in `parents` with the repos it
+applies to, and `loaded_by_claude` is `true` for both. `files` in the same JSON lists
+every instruction file sessions really loaded: use it to check the result, and to see
+that a file such as `~/AGENTS.md` is loaded in folders outside the repos in scope
+(`loaded_by_claude: true` as well). An `AGENTS.md` in a subdirectory has only been seen
+loaded through an import; list it as another tool's file.
 
 **Files reached from instruction files.** Claude Code loads every file an
 instruction file imports with `@path`, and imports can nest. Once **Project files**
@@ -275,8 +324,8 @@ person one question: does another tool read this same file (`shared`), is it a
 separate copy they keep in sync for another tool (`copy`), or is it Claude-only
 (`claude-only`)? Record the answer, the tool's name, and `loaded_by_claude`
 (`true` or `false`, from the row above) in `config.instructions.shared_files.<id>`.
-A file Claude Code does not load (for example `~/AGENTS.md` kept as a hand-synced
-copy of `CLAUDE.md` for another tool) is backed up, used by the duplicate-document
+A file Claude Code does not load (for example an `AGENTS.md` next to a `CLAUDE.md`
+that does not import it) is backed up, used by the duplicate-document
 check, and kept in sync when its counterpart changes, if the person says the copy
 should follow. It is inventoried with zero always-on cost and is never split, ablated
 or counted as always-on. A `shared` file's units are still ablated on
@@ -303,11 +352,15 @@ Default scope (propose this, let the person add or remove):
 | Organization-managed settings and instructions | Inventory only; never changed |
 | Project-level instruction files in the repos in scope, nested `CLAUDE.md` files included | Inventoried, split and classified like user ones; ablated only if the person opts in per project |
 
-**Repos.** Propose the person's working repos: the 5 most-used session `cwd` values
-over the window (from `sessions.jsonl`, automated sessions excluded) that are git
-repos, resolved to the repo root. If none is a git repo, say so and ask which folders
-they work in. The person adds, removes or replaces them; any language or stack is
-fine. They feed the repo facts sheet (P2.3), the disk check (0.4), 0.8, synthetic
+**Repos.** Propose the person's working repos: the first 5 `repos` in
+`RUN/preflight/repo-candidates.json`, ranked by sessions over the window (automated
+ones excluded). A session counts for the repo that holds its `cwd`, a linked worktree
+for its main repo. A `cwd` that is a **workspace folder** holding several repos is not
+a repo itself: such a session counts for the repo whose files it touched most
+(`from_workspace` says how many), so propose the repos inside, never the folder. Offer
+a workspace folder's `no_repo` sessions as a question ("which of the repos in it?").
+If `repos` is empty, say so and ask which folders they work in. The person
+adds, removes or replaces them; any language or stack is fine. They feed the repo facts sheet (P2.3), the disk check (0.4), 0.8, synthetic
 tasks (P5.3) and PF. Record each in `config.repos.<id>.path`.
 
 A person may end up with **no repo**: none is a git repo, and they decline a
@@ -380,9 +433,7 @@ may hold a short summary that points to them.
 
    ```bash
    umask 077
-   for p in "${PATHS[@]}"; do
-     [ -e "$p" ] && find "$p" -type f -not -path '*/node_modules/*' -not -name .DS_Store
-   done | sed 's|^/||' | sort -u > "$RUN/backup/files.txt"
+   python3 -I "$RUN/harness/backup_files.py" --out-dir "$RUN/backup" "${PATHS[@]}"
    (cd / && tr '\n' '\0' < "$RUN/backup/files.txt" | xargs -0 shasum -a 256) \
      > "$RUN/backup/manifest.sha256"
    TAR_META=(); tar --version 2>/dev/null | grep -q bsdtar && TAR_META=(--no-xattrs --no-mac-metadata)
@@ -390,8 +441,12 @@ may hold a short summary that points to them.
    chmod 600 "$RUN/backup/config.tar.gz" "$RUN/backup/manifest.sha256"
    ```
 
-   `sort -u`, because one file is often listed twice (a repo's root `CLAUDE.md` is in
-   both `project-files.json` and `instruction-files.json`). On macOS, `tar` otherwise stores a file's extended attributes (such as
+   `backup_files.py` expands the paths and lists each file once (a repo's root
+   `CLAUDE.md` is in both `project-files.json` and `instruction-files.json`). It
+   follows symlinks, because a linked skill folder is live config like any other, and
+   lists files under their real path, so a restore never replaces a link; the links go
+   to `links.txt`. Exit code 1 means a link points nowhere: record it for P2.5 (broken
+   reference) and go on. On macOS, `tar` otherwise stores a file's extended attributes (such as
    `com.apple.provenance`, which many files carry) as an extra AppleDouble member
    named `._<file>`. That member is not in the manifest and would fail the check.
    `COPYFILE_DISABLE=1` and the two flags stop it. GNU `tar` ignores the variable and
@@ -436,8 +491,8 @@ Write every result to `RUN/preflight/tools.txt`, one `key: value` line per check
 prints), `effort_help` (0.1 step 7). Values:
 `lab_git_toplevel: none` when `LAB` is outside every repo, else the repo root;
 `mined_reader: available` or `missing`; `api_key: present`, `missing` or `deferred`;
-`bare: yes` or `no`; sizes in whole GiB (`largest_checkout_gb: 0` when no repo is in
-scope).
+`bare: yes` or `no`; sizes in whole GiB, rounded against the check: free space down, the largest checkout
+up (`largest_checkout_gb: 0` only when no repo is in scope).
 
 | Check | Command | If missing |
 |---|---|---|
@@ -446,7 +501,7 @@ scope).
 | `setup-lab:mined-reader` agent available | It appears among the agent types this session can spawn | Stop the run here (`state.json.next_action`: re-check P0.4). The plugin is loaded for the auditing session only, never installed into the person's setup. Tell the person exactly this: quit this session, then start a new one with `claude --plugin-dir <absolute path to the setup-lab directory>` (the directory that holds `.claude-plugin/plugin.json`), and type `/setup-lab:setup-audit resume <run-id>`. Rule 2 in `SKILL.md` cannot be met without the agent, and a generic agent cannot be limited to Read, Grep and Glob. |
 | API key present at `config.api_key.ref` | The presence check for its source (below); never prints the value. Skipped while `config.api_key.source` is `deferred` | See below |
 | Key's organization named and approved | Ask the person; may be deferred with the key | See below |
-| Free disk ≥ `runs.min_free_disk_gb` + `runs.max_concurrency` × the largest checkout | `python3 -c 'import shutil,sys; print(shutil.disk_usage(sys.argv[1]).free // 2**30)' "$TMPDIR"`; checkout size with `du -sk`, excluding dependency directories (`-I node_modules` on macOS, `--exclude=node_modules` with GNU `du`; also `.venv`, `target`, `vendor` as the stack needs), for each repo in `config.repos` | G0 fails. Tell the person how much space to free; scaffold clones and their checks need it. Free space can be an order of magnitude short: one setup had 14 GB free against a 1.4 GB checkout. The floor `runs.min_free_disk_gb` is sized for repos of hundreds of MB. When free space is below the floor but at least 4 × (`runs.max_concurrency` × the largest checkout plus the size of the repos' dependency directories), offer the person a lower floor; with their approval (verbatim in `state.json.approvals`), set the new value in `RUN/preregistration.yaml` and note it in `log.md` (allowed before G6). |
+| Free disk ≥ `runs.min_free_disk_gb` + `runs.max_concurrency` × the largest checkout | `python3 -c 'import shutil,sys; print(shutil.disk_usage(sys.argv[1]).free // 2**30)' "$TMPDIR"`; checkout size with `du -sk` (KiB; `$(( (kib + 1048575) / 1048576 ))` rounds up to GiB), excluding dependency directories (`-I node_modules` on macOS, `--exclude=node_modules` with GNU `du`; also `.venv`, `target`, `vendor` as the stack needs), for each repo in `config.repos` | G0 fails. Tell the person how much space to free; scaffold clones and their checks need it. Free space can be an order of magnitude short: one setup had 14 GB free against a 1.4 GB checkout. The floor `runs.min_free_disk_gb` is sized for repos of hundreds of MB. When free space is below the floor but at least 4 × (`runs.max_concurrency` × the largest checkout plus the size of the repos' dependency directories), offer the person a lower floor; with their approval (verbatim in `state.json.approvals`), set the new value in `RUN/preregistration.yaml` and note it in `log.md` (allowed before G6). |
 | Secret scanner | `command -v gitleaks` | Optional; P5 falls back to a regex set |
 
 **API key.** `--bare` authenticates only with `ANTHROPIC_API_KEY` or an
@@ -555,10 +610,12 @@ match prose. Match a name only as a whole token: not preceded by a word characte
 `(?<![\w:-])NAME(?![\w-])`), so the bare `pr-reviewer` does not match inside
 `fe-kit:pr-reviewer`. Dispatch keywords (`dispatch`, `spawn`, `Agent`, `Task`,
 `subagent_type`) match case-insensitively: "Dispatch" and "Spawn" start sentences.
-Run the P1.3 extractor now (it needs only `CUTOFF`) and keep its output for P1.3. Write `RUN/preflight/flows.json`: one row per flow
-found, and one row per flow type in `fidelity.flow_types` that has no flow, saying
-so. Show the person the table with the scope in 0.2: which flows PF will test, and
-which flow types were not found (those are skipped and reported, never dropped
+Usage comes from `RUN/inventory/usage-events.jsonl` (0.1 step 7). Write
+`RUN/preflight/flows.json`: one row per flow found, and one row per flow type in `fidelity.flow_types` that has no flow, saying
+so. Then run `python3 -I "$RUN/harness/transcript_facts.py" credit --run "$RUN"` and
+copy its counts into the `calls` fields (`11-subagent-fidelity.md` §Flow
+discovery). Show the person the table with the scope in 0.2: which flows PF will test,
+and which flow types were not found (those are skipped and reported, never dropped
 silently). Record the flows in scope in `config.flows.fidelity` (an inline list,
 `[a, b]`); an empty list means PF is out of scope. The person's words go in
 `state.json.approvals` (`topic: flows`). If a design flow is in scope and no Playwright browsers are
@@ -665,6 +722,12 @@ confirm or edit. Record their words in `state.json.approvals` (`topic: config`).
 Then set `config.confirmed` to `true`, copy the file to
 `RUN/audit-config.yaml`, and record its sha256 in `state.json.config_hash`.
 
+To see before the person answers which G0 rows fail for another reason, dry-run the
+gate on the draft:
+`python3 -I "$RUN/harness/gatecheck.py" "$RUN" G0 --draft "$LAB/audit-config.yaml"`. It
+writes `RUN/gates/G0.draft.json` and never passes. Do not copy an unconfirmed config
+to `RUN/audit-config.yaml`.
+
 The config describes the person, not this run: a later run starts from it, re-runs
 0.2 and 0.8, and shows only what changed. If its `config.version` is older than the
 template's, carry its values into a fresh copy of the template and show the person
@@ -682,8 +745,8 @@ to `config.repos` after G5 means rebuilding the affected tasks.
 | Transcript window measured; automated sessions listed; no session `pending` (every unknown `promptSource` answered) | `state.json.env.transcript_window_days`, `state.json.env.cleanup_period_days`, `state.json.env.window_start`, `RUN/preflight/sessions.jsonl`, `automated-sessions.json` |
 | Secret scan run over transcripts, history and instruction files (counts and locations only), re-run after 0.2 (`instruction_files_read: true`); if it found anything, the person was told which kinds to rotate and answered | `RUN/preflight/secret-scan.json`, `state.json.approvals` (`topic: secrets`) |
 | Setup detected: counts written, every detection row has a result (possibly 0); `always_on_tokens` may wait for P1 | `RUN/preflight/setup-shape.json` |
-| Every repo in scope scanned for project files; a fresh scan finds none missing, parent instruction files included; every file reached from instruction files (imports, references) is listed, by a walk seeded from `CFG/CLAUDE.md`, `CFG/rules/**`, the project and parent files and the shared files Claude Code loads — not from `instruction-files.json` itself | `RUN/preflight/project-files.json`, `RUN/preflight/instruction-files.json` |
-| Every instruction file that another tool may read has the person's answer and `loaded_by_claude`; a fresh look at `~` and each repo root finds none without an entry | `config.instructions.shared_files` |
+| Every repo in scope scanned for project files; a fresh scan finds none missing, parent instruction files included; every file reached from instruction files (imports, references) is listed, by a walk seeded from `CFG/CLAUDE.md`, `CFG/rules/**`, the project and parent files and the shared files Claude Code loads — not from `instruction-files.json` itself; every `AGENTS.md` that the detected behaviour loads for a repo is listed | `RUN/preflight/project-files.json`, `RUN/preflight/instruction-files.json`, `RUN/preflight/loaded-instructions.json` |
+| Every instruction file that another tool may read has the person's answer and `loaded_by_claude`; a fresh look at `~` and each repo root finds none without an entry, and none marked `false` that Claude Code loads | `config.instructions.shared_files`, `RUN/preflight/loaded-instructions.json` |
 | Every repo in scope exists and is a git work tree (a snapshot under `LAB` counts), and has a `stack`, a `restore` command (or `none` with the person's words in `no_restore`; no placeholder but `<hash>`) and its `checks` (or the person's words in `no_checks`), or `setup: deferred`. Zero repos only with `state.json.mode.name` `triage-only` | `config.repos`, `state.json.mode` |
 | Scope approved by the person | `state.json.approvals` (`topic: scope`, verbatim) or `state.json.gates.G0.approval`; `state.json.scope.include` (categories), `state.json.scope.exclude` |
 | Audit config confirmed by the person and snapshotted | `config.confirmed` is `true`; `RUN/audit-config.yaml` hash equals `state.json.config_hash` |
@@ -789,29 +852,16 @@ harness's own runs), not any `cwd` that merely contains `setup-lab`. Report uses
 automated sessions (`automated-sessions.json`) in a separate column; they show what a
 script invokes, not what the person relies on.
 
-```bash
-find "$CFG/projects" -name '*.jsonl' -print0 \
-| xargs -0 cat \
-| jq -R -c --arg c "$CUTOFF" --arg w1 "$WORK_ROOT" --arg w2 "$WORK_ROOT_REAL" '
-    fromjson? | select((.timestamp // "") >= $c)
-    | select((.cwd // "") as $d | ($d | startswith($w1)) or ($d | startswith($w2)) | not)
-    | (.isSidechain // false) as $sc | (.sessionId // "") as $sid | (.cwd // "") as $cwd | .timestamp as $ts
-    | if .type=="assistant" then
-        .message.content[]? | select(.type=="tool_use")
-        | if .name=="Skill" then {kind:"skill", name:.input.skill}
-          elif (.name=="Agent" or .name=="Task") then {kind:"agent", name:(.input.subagent_type // "general-purpose")}
-          else empty end
-      elif .type=="user" then
-        (.message.content | if type=="string" then . else ([.[]? | select(.type=="text") | .text] | join("\n")) end)
-        | capture("<command-name>/?(?<n>[^<]+)</command-name>") | {kind:"command", name:.n}
-      else empty end
-    | . + {sidechain:$sc, session:$sid, cwd:$cwd, ts:$ts}' \
-> "$RUN/inventory/usage-events.jsonl"
-```
+`RUN/inventory/usage-events.jsonl` already holds them (`transcript_facts.py collect`,
+0.1 step 7): one row per `Skill` call, `Agent`/`Task` call and slash command, with
+`kind`, `name`, `sidechain`, `session`, `cwd`, `ts`, `automated` and `turn` (typed
+messages in the session so far). Resuming or forking a session copies its earlier lines
+into a new transcript file, so the script counts a call once, by its tool-use ID, and a
+command once, by its message ID. Never count raw lines.
 
 `command` events are slash commands the person started a session or turn with
-(`/fe-kit:review` is stored inside a `<command-name>` tag); P0.7 uses them, with
-`ts`, to attribute later `Agent` calls to a flow. Aggregate `usage-events.jsonl`
+(`/fe-kit:review` is stored inside a `<command-name>` tag); P0.7 uses them to credit
+`Agent` calls to a flow. Aggregate `usage-events.jsonl`
 into `usage-raw.txt` (counts per kind and name, main and sidechain, automated
 sessions separate). A skill, agent or command name that matches a project item
 counts for that item when the event's `cwd` is inside that repo; a name that matches
@@ -903,7 +953,8 @@ It writes `RUN/inventory/feasibility.json` and `feasibility.md` from the invento
 usage, sessions, transcript window, repos and ceiling: the measured facts (testable
 skills and agents, prose always-on tokens and the prose groups they make, window
 days, typed sessions, git repos in scope, replayable real-task candidates — typed
-sessions whose `cwd` is inside a git repo in scope), and a verdict:
+sessions whose `cwd`, or whose `repo` for a workspace folder, is inside a git repo in
+scope), and a verdict:
 
 | Verdict | When | Recommended mode |
 |---|---|---|
@@ -917,7 +968,23 @@ lists the smallest ceiling each mode needs. Prose groups are estimated with the
 2.4 grouping rule (one topic per group; at most 8 units or 600 tokens, whichever
 allows more units), counting units and H2 topics in the documents themselves, not
 from tokens alone. With fewer than `feasibility.min_factors` factors, `full` skips
-P8 and confirms each factor in P9 (`07-screens-confirmation.md` §P8).
+P8 and confirms each factor in P9 (`07-screens-confirmation.md` §P8). The screen and
+the confirmation count the same factors: above 31, skills and agents are grouped
+(`07-screens-confirmation.md` §Factors) and a group is confirmed as one item.
+Confirming the members of a kept group one by one costs extra; `feasibility.md` states
+the worst case next to the table.
+
+**A concrete partial audit.** `feasibility.md` ends with a plan: the named items and
+flows that fit 80% of the ceiling at the low estimate (the run stops to ask there), and
+the total runs, cost range and days. When nothing fits, it shows the top 3 items as an
+example and what they would need. Items are ranked by always-on tokens, main-thread
+uses and contradictions. A prose item is one H2 section of a document (`doc:user-claude
+§ Git Control`); a section copied into another file is listed once, with the others in
+`also_in`. Before P2 the contradictions are only possible ones, from
+`contradiction_pairs.py`: use them to choose, never report them as findings. After P2.5,
+re-run `feasibility.py check` so that confirmed contradictions count, and at G2 offer
+the person the updated list. A named section becomes its P2.4 groups; record their IDs
+in `state.json.mode.items` then.
 
 For each mode it gives the estimated headless runs and a cost range (runs ×
 `feasibility.run_usd_low` to `feasibility.run_usd_high`; a planning assumption, not a
@@ -935,7 +1002,8 @@ would take about 1,500 headless runs and cannot give trustworthy verdicts at you
 setup's size (1 testable factor, 8 typed sessions over 5 days). I recommend the
 triage-only audit, which costs nothing on your API key. Re-run when you have at least
 4 skills, agents or rule groups and a few weeks of sessions." Ask them to choose a
-mode (one question). For `partial`, ask which items and flows. Record their words in
+mode (one question). For `partial`, offer the plan's list and its run count, and ask what to add or
+drop. Record their words in
 `state.json.approvals` (`topic: mode`) and the choice in `state.json.mode`
 (`name`, `items`, `flows`, and `verdict` copied from `feasibility.json`). Never offer
 `partial` or `full` on an `impossible` verdict. If they choose `partial` or `full`,

@@ -2,10 +2,15 @@
 """Gate checks for the setup audit (SKILL.md rule 7). Standard library only.
 
     python3 -I gatecheck.py RUN G<n>
+    python3 -I gatecheck.py RUN G0 --draft LAB/audit-config.yaml     (dry run before 0.9)
 
 Reads RUN/audit-config.yaml and RUN/preregistration.yaml with analyze.load_yaml, and
 RUN/state.json. Recomputes every check from raw artifacts, writes RUN/gates/G<n>.json,
 prints one line per check, and exits 0 only when every check passes.
+
+--draft reads the unconfirmed config from LAB, writes RUN/gates/G0.draft.json and never passes
+the gate: it shows which rows still fail for a reason other than the person's answers. Never
+put an unconfirmed copy at RUN/audit-config.yaml.
 
 P0.1 copies this file and analyze.py into RUN/harness/. It ships with G0, G1 and G2. Before
 running a later gate, add a function for it to GATES: one check per row of that gate's
@@ -52,6 +57,7 @@ INSTRUCTION_NAMES = ("CLAUDE.md", "CLAUDE.local.md")
 # Instruction files other tools read, looked for at ~ and at each repo root (01 §0.2, "other tools" row).
 OTHER_TOOL_FILES = ("AGENTS.md", "GEMINI.md", ".cursorrules", ".windsurfrules",
                     os.path.join(".github", "copilot-instructions.md"), os.path.join(".cursor", "rules"))
+AGENTS_MD_BEHAVIOURS = {"fallback", "always", "not-loaded", "unknown"}  # transcript_facts.py, 01 §0.2
 MODES = {"triage-only", "partial", "full"}
 DEFERRED = "deferred"  # 0.8 repo fields and downloads may wait until the mode is known (01 §0.2, §0.8)
 CONTRADICTION_KINDS = {"rule-vs-rule", "spec-vs-default", "handoff-vs-rule"}
@@ -61,9 +67,10 @@ FIDELITY_KINDS = {"spec-vs-default", "handoff-vs-rule"}
 # --------------------------------------------------------------------------- context
 
 class Ctx:
-    def __init__(self, run: str):
+    def __init__(self, run: str, draft: str | None = None):
         self.run = os.path.abspath(run)
-        self.config = self._yaml("audit-config.yaml")
+        self.config_path = os.path.abspath(draft) if draft else self.p("audit-config.yaml")
+        self.config = self._yaml(self.config_path)
         self.prereg = self._yaml("preregistration.yaml")
         self.state = self.json("state.json") or {}
         lab = (self.config.get("paths") or {}).get("lab")
@@ -167,8 +174,23 @@ def in_git_repo(path: str) -> str | None:
 
 # --------------------------------------------------------------------------- project scan
 
+def agents_md_behaviour(ctx: Ctx) -> str | None:
+    """What transcript_facts.py detected about AGENTS.md on this machine (01 §0.2); None when it has not run."""
+    data = ctx.json("preflight", "loaded-instructions.json")
+    b = (data.get("agents_md") or {}).get("behaviour") if isinstance(data, dict) else None
+    return b if b in AGENTS_MD_BEHAVIOURS else None
+
+
+def agents_md_files(repo: str, home: str, skip: tuple[str, ...], behaviour: str | None) -> set[str]:
+    """AGENTS.md files Claude Code loads for a session in this repo: its own and its parents'.
+    `unknown` counts as loaded: listing and backing up a file too many costs nothing."""
+    if behaviour not in ("fallback", "always", "unknown"):
+        return set()
+    return {real(f) for f in instruction_files.fallback_agents_files(repo, home, skip, always=behaviour == "always")}
+
+
 def scan_project(repo: str) -> dict[str, set[str]]:
-    """The project files P0.2 must list for one repo (01-preflight-inventory.md §0.2)."""
+    """The project files P0.2 must list for one repo (01-preflight-inventory.md §0.2), AGENTS.md aside."""
     found: dict[str, set[str]] = {k: set() for k in PROJECT_KINDS}
     c = os.path.join(repo, ".claude")
     found["skills"] |= set(glob.glob(os.path.join(c, "skills", "*", "SKILL.md")))
@@ -240,6 +262,13 @@ def instruction_file_paths(ctx: Ctx) -> set[str] | None:
     if not isinstance(data, dict) or not isinstance(data.get("files"), list):
         return None
     return {real(f["path"]) for f in data["files"] if isinstance(f, dict) and isinstance(f.get("path"), str)}
+
+
+def references(ctx: Ctx) -> set[str]:
+    """Files only pointed to by path: listed in instruction-files.json, but not loaded at session start."""
+    data = ctx.json("preflight", "instruction-files.json") or {}
+    return {real(f["path"]) for f in data.get("files") or [] if isinstance(f, dict) and f.get("via") == "reference"
+            and isinstance(f.get("path"), str)}
 
 
 def home_dir(ctx: Ctx) -> str:
@@ -330,6 +359,10 @@ def g0(ctx: Ctx) -> list[dict]:
     # 5 project files complete
     pf = project_files(ctx)
     problems = [] if ctx.json("preflight", "project-files.json") is not None else ["project-files.json missing"]
+    behaviour = agents_md_behaviour(ctx)
+    if behaviour is None:
+        problems.append("loaded-instructions.json missing: run transcript_facts.py collect (01 §0.1 step 7)")
+    loaded_agents: set[str] = set()
     for rid, r in repos.items():
         entry = pf.get(rid)
         if not isinstance(entry, dict) or any(not isinstance(entry.get(k), list) for k in PROJECT_KINDS):
@@ -347,7 +380,16 @@ def g0(ctx: Ctx) -> list[dict]:
         where = r.get("snapshot_of") if nonempty(r.get("snapshot_of")) else path
         cfg_dir = (cfg.get("paths") or {}).get("config_dir") or ""
         skip = (ctx.lab, os.path.join(cfg_dir, "CLAUDE.md") if cfg_dir else "")
-        for g in sorted({real(x) for x in parent_instruction_files(where, home_dir(ctx), skip)} - listed_parents):
+        agents = agents_md_files(where, home_dir(ctx), skip, behaviour)
+        own_agents = {f for f in agents if f.startswith(real(where) + os.sep)}
+        loaded_agents |= agents
+        listed_own = {real(x) for x in listed_paths(entry, "instructions")}
+        # In a snapshot the repo's own AGENTS.md is the copy, at the same relative path.
+        problems += [f"{rid}: instructions not listed: {g} (Claude Code loads it: AGENTS.md is {behaviour})"
+                     for g in sorted(real(os.path.join(path, os.path.relpath(f, real(where)))) for f in own_agents)
+                     if g not in listed_own]
+        parents = {real(x) for x in parent_instruction_files(where, home_dir(ctx), skip)} | (agents - own_agents)
+        for g in sorted(parents - listed_parents):
             problems.append(f"{rid}: parent instruction file not listed under parents: {g}")
     reached = instruction_file_paths(ctx)
     if reached is None:
@@ -370,9 +412,16 @@ def g0(ctx: Ctx) -> list[dict]:
     listed = {real(v["path"]) for v in shared.values() if isinstance(v, dict) and nonempty(v.get("path"))}
     unasked = [f for f in other_tool_files(ctx)
                if not any(f == x or f.startswith(x + os.sep) or x.startswith(f + os.sep) for x in listed)]
-    out.append(row("Every instruction file another tool may read has the person's answer", not bad and not unasked,
-                   {"files": len(shared), "incomplete": bad, "on_disk_not_in_config": unasked}, "== []",
-                   ["audit-config.yaml"]))
+    # Loaded by the detected AGENTS.md rule or reached by the instruction walk: `false` would drop it from the audit.
+    loaded_now = (reached or set()) - references(ctx)
+    loaded_now = loaded_now - loaded_agents if behaviour == "unknown" else loaded_now | loaded_agents
+    wrong = [k for k, v in shared.items() if isinstance(v, dict) and nonempty(v.get("path"))
+             and v.get("loaded_by_claude") is False and real(v["path"]) in loaded_now]
+    out.append(row("Every instruction file another tool may read has the person's answer",
+                   not bad and not unasked and not wrong,
+                   {"files": len(shared), "incomplete": bad, "on_disk_not_in_config": unasked,
+                    "loaded_but_marked_false": wrong}, "== []",
+                   ["audit-config.yaml", "preflight/loaded-instructions.json"]))
 
     # 7 repos
     bad = []
@@ -402,7 +451,7 @@ def g0(ctx: Ctx) -> list[dict]:
                    ["state.json"]))
 
     # 9 config confirmed and snapshotted
-    cfg_path = ctx.p("audit-config.yaml")
+    cfg_path = ctx.config_path
     h = sha256_file(cfg_path) if os.path.isfile(cfg_path) else None
     out.append(row("Audit config confirmed and snapshotted", cfg.get("confirmed") is True
                    and h is not None and h == ctx.state.get("config_hash"),
@@ -545,7 +594,7 @@ def backup_check(ctx: Ctx, pf: dict) -> dict:
     listed = listed_rel | {real("/" + r).lstrip("/") for r in listed_rel}
     metadata = []
     claude_json = (ctx.config.get("paths") or {}).get("claude_json") or ""
-    skip = claude_json.lstrip("/")
+    skip = {claude_json.lstrip("/"), real(claude_json).lstrip("/")} if claude_json else set()
     if os.path.isfile(archive) and os.path.isfile(manifest):
         expected = {}
         for line in ctx.text("backup", "manifest.sha256").splitlines():
@@ -555,7 +604,7 @@ def backup_check(ctx: Ctx, pf: dict) -> dict:
         try:
             with tarfile.open(archive, "r:gz") as tf:
                 for m in tf.getmembers():
-                    if not m.isfile() or m.name == skip:
+                    if not m.isfile() or m.name in skip:
                         continue
                     if os.path.basename(m.name).startswith("._"):
                         metadata.append(m.name)  # macOS AppleDouble metadata, not a backed-up file
@@ -1036,16 +1085,22 @@ GATES = {
 }
 
 
-def run_gate(run: str, gate: str) -> dict:
+def run_gate(run: str, gate: str, draft: str | None = None) -> dict:
     if gate not in GATES:
         raise SystemExit(f"gatecheck: {gate} has no checks yet; add them to GATES before running it")
     spec, fn = GATES[gate]
-    ctx = Ctx(run)
+    if draft and gate != "G0":
+        raise SystemExit("gatecheck: --draft is for G0 only; later gates need the confirmed config")
+    if draft and not os.path.isfile(draft):
+        raise SystemExit(f"gatecheck: no draft config at {draft}")
+    ctx = Ctx(run, draft)
     checks = fn(ctx)
     result = {"gate": gate, "checked_at": _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "spec": spec, "checks": checks, "pass": all(c["pass"] for c in checks), "verified_by": None}
+              "spec": spec, "checks": checks, "pass": not draft and all(c["pass"] for c in checks), "verified_by": None}
+    if draft:
+        result["draft_config"] = ctx.config_path
     os.makedirs(ctx.p("gates"), exist_ok=True)
-    with open(ctx.p("gates", f"{gate}.json"), "w", encoding="utf-8") as fh:
+    with open(ctx.p("gates", f"{gate}.draft.json" if draft else f"{gate}.json"), "w", encoding="utf-8") as fh:
         json.dump(result, fh, indent=1)
         fh.write("\n")
     return result
@@ -1053,13 +1108,14 @@ def run_gate(run: str, gate: str) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) != 2:
+    draft = argv[3] if len(argv) == 4 and argv[2] == "--draft" else None
+    if len(argv) != 2 and draft is None:
         print(__doc__)
         return 2
-    result = run_gate(argv[0], argv[1])
+    result = run_gate(argv[0], argv[1], draft)
     for c in result["checks"]:
         print(("PASS " if c["pass"] else "FAIL ") + c["check"])
-    print(f"{result['gate']}: {'pass' if result['pass'] else 'fail'}")
+    print(f"{result['gate']}: {'pass' if result['pass'] else 'dry run, not a pass' if draft else 'fail'}")
     return 0 if result["pass"] else 1
 
 

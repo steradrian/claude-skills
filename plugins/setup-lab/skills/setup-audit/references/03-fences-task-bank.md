@@ -107,10 +107,13 @@ synthetic tasks (`06-statistics.md` §Verdict), and a set whose synthetic share 
 From transcripts (`CFG/projects/**/*.jsonl`) in the window (P0.1), not from
 `history.jsonl` alone — transcripts carry `cwd`, `gitBranch`, `version`, `timestamp`
 and the tool calls that followed. Skip automated sessions
-(`RUN/preflight/automated-sessions.json`).
+(`RUN/preflight/automated-sessions.json`). A session started in a workspace folder
+belongs to the repo in its `repo` field (`RUN/preflight/sessions.jsonl`), not to its
+`cwd`. A prompt that appears in two files with the same message `uuid` is one prompt.
 
 **First-message tasks.** For each session, take the first typed message, using the
-rule in P0.1 step 6 (kept `promptSource` values; for older transcripts, string
+rule in P0.1 step 6 (kept `promptSource` values, plus desktop-app messages with
+`promptSource: sdk` and `origin.kind: human`; for older transcripts, string
 content with no `<command-name>`, `<local-command-stdout>` or
 `<local-command-caveat>` tag and `isMeta` not true). Document the kept values in
 `RUN/tasks/extraction.md`. Exclude tool results, hook injections, command expansions,

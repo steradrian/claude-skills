@@ -138,8 +138,12 @@ detected nor in the config, ask; do not guess.
    and asks the person. Before each
    batch: free space at least `runs.min_free_disk_gb` + `runs.max_concurrency` × the
    largest checkout (else stop and clean up; stale worktrees and scaffolds fill a
-   disk fast), load average at most 2 × cores (else wait), and `CACHE` present
-   (else rebuild it).
+   disk fast), and `CACHE` present (else rebuild it). On a busy machine, lower the
+   batch's concurrency instead of waiting: 2 × cores minus the 1-minute load average,
+   rounded down, at least 1 and at most `runs.max_concurrency`. Never wait for the load
+   to fall; the person's other agents may keep it high for days. Record the load and the
+   concurrency used with the batch. If more than one run in ten times out at
+   concurrency 1, stop and ask the person when the machine is quieter.
 7. **Gate discipline.** A phase starts only when the previous gate is `pass`. PF
    is the exception to the order: it starts after G6, and P10 needs both G9 and GF2
    (or PF recorded out of scope). A gate

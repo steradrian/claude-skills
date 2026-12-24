@@ -58,7 +58,8 @@ transcripts; **impossible** with no git repo (or snapshot) in scope; and **over
 your ceiling** when the full audit's low estimate is above the spend ceiling you
 set. The recommended mode never costs more than your ceiling: when even the smallest
 partial audit does not fit, it recommends triage-only and says what partial would
-need. Cost ranges assume `feasibility.run_usd_low` (0.25) to
+need. For partial it proposes a concrete list: the items with the highest token cost,
+use and signs of contradiction that fit your ceiling, with the exact number of runs. Cost ranges assume `feasibility.run_usd_low` (0.25) to
 `feasibility.run_usd_high` (1.50) USD per run, judge included, and days assume
 `feasibility.run_minutes` (4) per run — planning assumptions, not prices; the real
 cost is measured before the big spend. A new or small setup gets a clear "triage
@@ -121,10 +122,11 @@ and tells you how to restart.
 `start` begins with detection: your config directory (`CLAUDE_CONFIG_DIR` or
 `~/.claude`), instruction files, skills, agents and commands (user-level and in each
 repo's `.claude/`), plugins and marketplaces (and any local plugin source
-repo you edit), instruction files another tool may also read (such as `AGENTS.md` — you
+repo you edit), instruction files another tool may also read (such as `AGENTS.md`; the
+audit reads from your own transcripts whether your Claude Code version loads it — you
 are asked about every one found, whether Claude Code loads it or not: shared, a copy,
-or Claude-only), files your instruction files import with `@path`, hooks, MCP servers, which model you
-actually use, how long your transcripts are kept, and your repos with their build and
+or Claude-only), files your instruction files import with `@path`, hooks, MCP servers, which model and effort
+you actually use, and used lately, how long your transcripts are kept, and your repos with their build and
 test commands. It writes a draft `audit-config.yaml` with what it found and what it
 needs from you — repos in scope, spend ceiling, flows to test, where your API key is,
 whether downloads are allowed — and asks you to confirm it before anything runs. It

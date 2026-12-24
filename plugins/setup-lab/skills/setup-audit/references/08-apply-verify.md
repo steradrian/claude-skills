@@ -261,7 +261,9 @@ the transcript reference.
 Use when an applied change must be undone, or the person asks. Tell the person which
 files will change before restoring anything. The commands use the P0 backup; to
 restore a later state, substitute `backup-g3/` or `backup-p11/`. All three were made
-with paths relative to `/` (P0.3).
+with paths relative to `/` (P0.3). Paths are real paths: a skill that is a symlink is
+restored where the link points, and the link itself is left alone. If a link was
+removed or replaced, recreate it from `RUN/backup/links.txt` (link path, tab, target).
 
 See which live files differ from the backup:
 

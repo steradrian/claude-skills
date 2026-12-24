@@ -61,16 +61,27 @@ reading transcripts in depth.
    `description` (which often says which flow dispatches it) are not dispatches. For each, record the dispatcher, the agents it dispatches, the
    model each runs on (agent frontmatter `model`, or the `model` the dispatcher
    passes), and whether it has its own human approval step.
-2. **Usage.** From the P1.3 extractor's output (P0.7 runs it early; P1.3 reuses it),
-   count `Agent` and `Task` tool calls per `subagent_type` over the window, outside
-   automated sessions, in two columns: main thread (`isSidechain: false`) and
-   sidechains. A skill that runs on the main thread dispatches from the main thread,
-   so counting sidechains alone shows 0 for most flows. Attribute each `agent` event
-   to the flow of the latest `skill` or `command` event before it (by `ts`) in the
-   same session, ignoring built-in command events (`/model`, `/clear`, `/compact` and
-   the rest of the P1.3 built-in list): a `/model` switch in the middle of a flow does
-   not end it. A session started with `/fe-kit:review` has no `Skill` call; its
-   `command` event is what attributes its dispatches. A flow
+2. **Usage.** `RUN/inventory/usage-events.jsonl` (01 §0.1 step 7) has every `Agent` and
+   `Task` call over the window, each counted once. Write `flows.json` from the static
+   scan first, with each flow's `dispatches`, then run:
+
+   ```bash
+   python3 -I "$RUN/harness/transcript_facts.py" credit --run "$RUN"
+   ```
+
+   It writes `RUN/preflight/flow-credit.json`: calls per flow and agent, in the columns
+   main thread (`isSidechain: false`), sidechain and automated sessions, and the `uncredited` calls per agent.
+   Copy the flow counts into the `calls` fields of `flows.json`. A call is credited to a
+   flow only when that flow's own file dispatches that agent, **and** either the
+   transcript names the flow as the call's origin, or the flow is the latest skill or
+   command before the call, at most 3 typed messages earlier (room for an approval
+   step); built-in commands (`/model`, `/clear`, `/compact`, …) do not count as the
+   latest. Without both conditions, every later call in a long session lands on
+   whichever skill ran last. Uncredited calls are work the person asked for directly:
+   show them as such, never spread them over flows. A skill that runs on the main thread
+   dispatches from the main thread, so sidechains alone show 0 for most flows. A session
+   started with `/fe-kit:review` has no `Skill` call; its `command` event is what
+   credits its calls. A flow
    with zero use is still listed; the person decides. A `subagent_type` that is
    dispatched in the window but matches no flow found by the scan is listed too, as
    "dispatched, no flow file found", so a missed flow shows up instead of vanishing.

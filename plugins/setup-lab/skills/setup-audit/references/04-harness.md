@@ -183,7 +183,7 @@ the key `build_cache` used (`01-preflight-inventory.md` §0.8).
   Skill calls inside subagents are captured.
 - Wall-clock timeout: `runs.run_timeout_min`. On timeout, kill the process group and
   record `outcome: timeout`. A stop at `--max-budget-usd` is `outcome: budget_cap`.
-- At most `runs.max_concurrency` runs at once.
+- At most `runs.max_concurrency` runs at once, fewer when the machine is busy (below).
 - **Arm order.** Which arm of a pair runs first is random per pair (prereg `seed`)
   and recorded as `arm_order`; the two arms run back to back.
 
@@ -193,8 +193,11 @@ command).
 After collecting, kill the process group, then any process whose parent is 1 and
 whose cwd is inside `R` (`lsof -a -d cwd +D "$R"`). Repos that spawn background
 processes on install (code generators, watchers, language servers) otherwise leave orphans that
-pile up over thousands of runs and slow later ones. Before each batch, wait while the
-1-minute load average is above 2 × the number of cores.
+pile up over thousands of runs and slow later ones. Before each batch,
+`run.py` sets its concurrency from the 1-minute load average (`SKILL.md` rule 6): on a
+busy machine it runs fewer at once, down to 1, and never waits for the load to fall.
+The two arms of a pair run back to back, so both meet the same load; wall-clock
+duration stays a secondary metric for this reason.
 
 ### Multi-turn driving (user simulator)
 

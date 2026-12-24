@@ -40,6 +40,18 @@ class Imports(unittest.TestCase):
                                os.path.join("notes", "conv.md"): "reference"})
         self.assertEqual([b["token"] for b in res["broken"]], ["@~/.claude/legacy.md"])
 
+    def test_agents_md_loads_only_without_a_claude_md(self):
+        repo = os.path.join(self.home, "code", "api")
+        write(os.path.join(self.home, "AGENTS.md"), "x\n")
+        write(os.path.join(repo, "AGENTS.md"), "x\n")
+        write(os.path.join(self.cfg, "CLAUDE.md"), "user level\n")
+        skip = (os.path.join(self.cfg, "CLAUDE.md"),)
+        both = [os.path.join(repo, "AGENTS.md"), os.path.join(self.home, "AGENTS.md")]
+        self.assertEqual(I.fallback_agents_files(repo, self.home, skip), both)
+        write(os.path.join(self.home, "code", "CLAUDE.md"), "x\n")      # one CLAUDE.md on the way is enough
+        self.assertEqual(I.fallback_agents_files(repo, self.home, skip), [])
+        self.assertEqual(I.fallback_agents_files(repo, self.home, skip, always=True), both)
+
     def test_depth_limit(self):
         for i in range(8):
             write(os.path.join(self.cfg, f"f{i}.md"), f"@f{i + 1}.md\n")

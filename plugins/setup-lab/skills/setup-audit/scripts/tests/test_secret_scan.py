@@ -96,6 +96,104 @@ class SecretScan(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(S.main(["scan", "--out", out, "--instruction-files", listing]), 2)
 
+    def scan(self, d, *extra):
+        out = os.path.join(d, "scan.json")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = S.main(["scan", "--out", out, "--transcripts", os.path.join(d, "p"), *extra])
+        if code:
+            return code, None
+        with open(out, encoding="utf-8") as fh:
+            return code, json.load(fh)
+
+    def corpus(self, d, files=4, lines=30):
+        os.makedirs(os.path.join(d, "p"))
+        for i in range(files):
+            with open(os.path.join(d, "p", f"s{i}.jsonl"), "w", encoding="utf-8") as fh:
+                for n in range(1, lines + 1):
+                    text = FAKE["github-token"] if n == lines - i else f"line {n} é"
+                    fh.write(json.dumps({"message": {"content": text}}, ensure_ascii=False) + "\n")
+
+    def test_workers_and_shards_give_the_single_process_result(self):
+        old = S.SHARD_BYTES
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            self.corpus(a)
+            self.corpus(b)
+            _, parallel = self.scan(a, "--jobs", "3")
+            try:
+                S.SHARD_BYTES = 97     # shards that start and end inside lines
+                _, sharded = self.scan(b, "--jobs", "1")
+            finally:
+                S.SHARD_BYTES = old
+        for res, d in ((parallel, a), (sharded, b)):
+            self.assertEqual(res["findings"], {"github-token": 4})
+            self.assertEqual({(os.path.relpath(x["path"], d), x["line"]) for x in res["locations"]},
+                             {(os.path.join("p", f"s{i}.jsonl"), 30 - i) for i in range(4)})
+
+    def test_interrupted_scan_resumes_and_rescans_only_changed_files(self):
+        scanned = []
+        real = S.scan_shard
+        with tempfile.TemporaryDirectory() as d:
+            self.corpus(d)
+            S.scan_shard = lambda job: scanned.append(job[0]) or real(job)
+            try:
+                code, _ = self.scan(d, "--jobs", "1", "--max-seconds", "0")
+                self.assertEqual((code, len(scanned)), (3, 1))
+                self.assertFalse(os.path.exists(os.path.join(d, "scan.json")))
+                cache = os.path.join(d, "scan.json.cache.jsonl")
+                with open(cache, "a", encoding="utf-8") as fh:
+                    fh.write('{"v": "cut o')      # a write the interruption cut off
+                code, res = self.scan(d, "--jobs", "1")
+                self.assertEqual((code, len(scanned)), (0, 4))
+                self.assertEqual(res["findings"], {"github-token": 4})
+                with open(os.path.join(d, "p", "s0.jsonl"), "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"message": {"content": FAKE["github-token"]}}) + "\n")
+                _, res = self.scan(d, "--jobs", "1")
+                self.assertEqual((len(scanned), res["findings"]), (5, {"github-token": 5}))
+                self.assertEqual(os.stat(cache).st_mode & 0o777, 0o600)
+                with open(cache, encoding="utf-8") as fh:
+                    self.assertNotIn(FAKE["github-token"], fh.read())
+            finally:
+                S.scan_shard = real
+
+    def test_high_entropy_is_aggregated_and_ignores_blobs_and_slugs(self):
+        blob = "/".join([FAKE["high-entropy"]] * 200)
+        slug = "feat/TASKS-23971_Translations-tab-For-The-New-Editor-V2"
+        self.assertEqual(S.find(blob + " " + slug, wide=False), [])
+        self.assertTrue(S.find(blob))      # redaction keeps the wide rule
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "p"))
+            with open(os.path.join(d, "p", "s.jsonl"), "w", encoding="utf-8") as fh:
+                for _ in range(500):
+                    fh.write(json.dumps({"message": {"content": FAKE["high-entropy"]}, "gitBranch": slug}) + "\n")
+            _, res = self.scan(d, "--jobs", "1")
+        self.assertEqual(res["findings"], {"high-entropy": 500})
+        self.assertEqual(res["locations"], [])
+        self.assertEqual([(x["count"], x["first_line"]) for x in res["high_entropy_files"]], [(500, 1)])
+        self.assertEqual((res["rotate"], res["check"]), ([], ["high-entropy"]))
+
+    def test_output_is_capped_but_counts_are_complete_and_rare_kinds_come_first(self):
+        old = S.MAX_ROWS
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "p"))
+            with open(os.path.join(d, "p", "s.jsonl"), "w", encoding="utf-8") as fh:
+                for _ in range(S.MAX_LINES + 10):
+                    fh.write(json.dumps({"c": FAKE["env-secret"]}) + "\n")
+                fh.write(json.dumps({"c": FAKE["slack-token"]}) + "\n")
+            try:
+                S.MAX_ROWS = 5
+                _, res = self.scan(d, "--jobs", "1")
+            finally:
+                S.MAX_ROWS = old
+        self.assertEqual(res["findings"], {"env-secret": S.MAX_LINES + 10, "slack-token": 1})
+        self.assertEqual((len(res["locations"]), res["omitted"]["locations"]), (5, S.MAX_LINES + 1 - 5))
+        self.assertEqual(res["locations"][0]["kind"], "slack-token")
+
+    def test_needles_never_hide_a_pattern(self):
+        for kind, value in FAKE.items():
+            if kind in S.NEEDLES:
+                self.assertTrue(any(n in value for n in S.NEEDLES[kind]), kind)
+        self.assertEqual([k for k, _a, _b in S.find("AWS_x_Secret = " + "aB3/" * 10)][:1], ["aws-secret-key"])
+
     def test_redact_cli(self):
         sys.stdin = io.StringIO(f"token {FAKE['slack-token']}\n")
         out, err = io.StringIO(), io.StringIO()

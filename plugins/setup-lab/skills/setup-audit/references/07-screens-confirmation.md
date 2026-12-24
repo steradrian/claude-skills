@@ -1,7 +1,7 @@
 # P7 Trigger screen, P8 Factorial screen, P9 Confirmation
 
-Before each batch: run `budget.py check`, check free disk, load average and `CACHE`
-(`SKILL.md` rule 6), and record the batch in `state.json`. After each batch: run
+Before each batch: run `budget.py check`, check free disk and `CACHE`, set the
+concurrency from the load average (`SKILL.md` rule 6), and record the batch in `state.json`. After each batch: run
 `integrity.py`, record spend, delete scaffolds, update `next_action`
 (`04-harness.md` §After every batch).
 

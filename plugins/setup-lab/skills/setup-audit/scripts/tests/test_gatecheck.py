@@ -127,6 +127,7 @@ downloads:
              "findings": {}, "personal_data": {}, "locations": [], "rotate": [], "check": [],
              "instruction_files_read": True}))
         write(self.p("preflight", "automated-sessions.json"), "{}")
+        self.agents_md("fallback")
         write(self.p("preflight", "model-mix.json"), json.dumps({"claude-sonnet-5-6": 0.78}))
         shape = {k: 0 for k in G.SHAPE_KEYS}
         shape.update({"os": "macos", "claude_version": "x", "main_model": "claude-sonnet-5-6", "effort": "medium",
@@ -170,6 +171,12 @@ downloads:
         write(self.p("inventory", "usage-spotcheck.md"), "- a confirmed\n- b confirmed\n- c confirmed\n")
         write(self.p("inventory", "collisions.md"), "none\n")
         self.refresh_feasibility(record_mode=True)
+
+    def agents_md(self, behaviour):
+        write(self.p("preflight", "loaded-instructions.json"), json.dumps(
+            {"installed_version": "2.1.357", "files": [],
+             "agents_md": {"behaviour": behaviour, "evidence_version": "2.1.357", "records": {},
+                           "on_installed_version": True}}))
 
     def refresh_feasibility(self, record_mode=False):
         res = F.check(self.run)

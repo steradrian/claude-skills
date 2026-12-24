@@ -127,6 +127,35 @@ def walk(roots: list[str], home: str, max_depth: int = MAX_DEPTH) -> dict:
     return {"files": files, "broken": broken}
 
 
+def _chain(start: str, home: str) -> list[str]:
+    """start and its parents: up to and including home when start is under home, else up to `/` (not included)."""
+    start, home = os.path.realpath(start), os.path.realpath(home)
+    out, d = [], start
+    under_home = start == home or start.startswith(home + os.sep)
+    while os.path.dirname(d) != d:
+        out.append(d)
+        if under_home and d == home:
+            break
+        d = os.path.dirname(d)
+    return out
+
+
+def fallback_agents_files(start: str, home: str, skip: tuple[str, ...] = (), always: bool = False) -> list[str]:
+    """AGENTS.md files Claude Code loads for a session in `start`: every AGENTS.md in start and its
+    parents, but none when any of those directories has a CLAUDE.md (unless `always`). `skip`: files
+    and directories that do not count, such as CFG/CLAUDE.md, which is user-level, and LAB."""
+    skip_r = tuple(os.path.realpath(x) for x in skip if x)
+
+    def counts(path: str) -> bool:
+        r = os.path.realpath(path)
+        return os.path.isfile(path) and not any(r == x or r.startswith(x + os.sep) for x in skip_r)
+
+    dirs = _chain(start, home)
+    if not always and any(counts(os.path.join(d, *n)) for d in dirs for n in (("CLAUDE.md",), (".claude", "CLAUDE.md"))):
+        return []
+    return [os.path.join(d, "AGENTS.md") for d in dirs if counts(os.path.join(d, "AGENTS.md"))]
+
+
 def roots_from(cfg: str | None, project_files: str | None, extra: list[str]) -> list[str]:
     roots: list[str] = []
     if cfg:

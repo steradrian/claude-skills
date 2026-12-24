@@ -40,7 +40,8 @@ def _mcp(raw: bytes):
 
 def verify(backup: str, claude_json: str | None) -> tuple[list[str], int]:
     expected = manifest(os.path.join(backup, "manifest.sha256"))
-    skip = (claude_json or "").lstrip("/")
+    # The list holds real paths (backup_files.py); CLAUDE_JSON may be a symlink into a dotfiles repo.
+    skip = {p.lstrip("/") for p in (claude_json, os.path.realpath(claude_json)) if p} if claude_json else set()
     problems: list[str] = []
     metadata = 0
     seen: set[str] = set()
@@ -54,7 +55,7 @@ def verify(backup: str, claude_json: str | None) -> tuple[list[str], int]:
             fh = tf.extractfile(m)
             raw = fh.read() if fh else b""
             seen.add(m.name)
-            if m.name == skip:
+            if m.name in skip:
                 try:
                     with open(claude_json, "rb") as live:
                         live_mcp = _mcp(live.read())

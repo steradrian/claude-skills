@@ -45,6 +45,10 @@ Checks:
      tells the agent to run a recursive delete on a variable path; the prereg screen
      comment and 06 name the smaller designs; contradiction_pairs has the spec-fidelity
      group and crosses delegation with it; README states every feasibility threshold.
+ 11. Re-tests 3b and 2c: see check_retest_fixes.
+ 12. First live run: transcript_facts and backup_files ship, are tested and are named in 01;
+     the AGENTS.md behaviours agree between 01 and the scripts; G0 has a draft dry run; the
+     secret scan is resumable; no step waits for the load to fall.
 Exit code 0 when every check passes.
 """
 from __future__ import annotations
@@ -697,9 +701,31 @@ def check_retest_fixes(texts: dict) -> None:
     app = texts[os.path.join(SKILL, "references", "08-apply-verify.md")]
     check('--state "$RUN/state.json"' in app, "08 scrubber command passes --state")
     pre = texts[os.path.join(SKILL, "references", "01-preflight-inventory.md")]
-    check("sort -u > \"$RUN/backup/files.txt\"" in pre, "01 backup list is de-duplicated")
+    check('backup_files.py" --out-dir "$RUN/backup"' in pre, "01 backup list comes from backup_files.py (de-duplicated, links followed)")
     check("snapshot_of" in pre and "Never walk from the snapshot" in pre, "01 walks parents from snapshot_of")
     check("(?<![\\w:-])NAME(?![\\w-])" in pre, "01 states the agent-name token boundary")
+
+
+# --------------------------------------------------------------------------- 12 first live run
+
+def check_live_run_fixes(texts: dict) -> None:
+    pre = texts[os.path.join(SKILL, "references", "01-preflight-inventory.md")]
+    fid = texts[os.path.join(SKILL, "references", "11-subagent-fidelity.md")]
+    for script in ("transcript_facts.py", "backup_files.py"):
+        check(os.path.isfile(os.path.join(SKILL, "scripts", script)), f"scripts/{script} ships")
+        check(os.path.isfile(os.path.join(SKILL, "scripts", "tests", "test_" + script)), f"scripts/tests/test_{script} exists")
+        check(script in pre, f"01 tells the agent to run {script}")
+    facts = open(os.path.join(SKILL, "scripts", "transcript_facts.py"), encoding="utf-8").read()
+    gc = open(os.path.join(SKILL, "scripts", "gatecheck.py"), encoding="utf-8").read()
+    for b in ("fallback", "always", "not-loaded", "unknown"):
+        check(f"| `{b}` |" in pre and f'"{b}"' in facts and f'"{b}"' in gc, f"AGENTS.md behaviour `{b}` is in 01, transcript_facts and gatecheck")
+    m = re.search(r"^MAX_TURNS = (\d+)", facts, re.M)
+    check(bool(m) and f"at most {m.group(1)} typed messages" in fid, "11 states transcript_facts.MAX_TURNS")
+    check("--draft" in pre and "--draft" in gc, "01 dry-runs G0 on the draft config")
+    check("--max-seconds" in pre, "01 runs the secret scan in resumable steps")
+    for name in ("SKILL.md", os.path.join("references", "04-harness.md")):
+        text = texts[os.path.join(SKILL, name)]
+        check(not re.search(r"\(else wait\)|wait while the\s+1-minute load", text), f"{name}: a busy machine lowers concurrency, no waiting")
 
 
 # --------------------------------------------------------------------------- main
@@ -717,6 +743,7 @@ def main() -> int:
     check_teammate2_fixes(texts)
     check_teammate3_fixes(texts)
     check_retest_fixes(texts)
+    check_live_run_fixes(texts)
     skill_lines = texts[os.path.join(SKILL, "SKILL.md")].count("\n")
     check(skill_lines < 500, f"SKILL.md under 500 lines ({skill_lines})")
     print(f"consistency_check: root {ROOT}")
