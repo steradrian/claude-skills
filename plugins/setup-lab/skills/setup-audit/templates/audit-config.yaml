@@ -1,0 +1,44 @@
+# audit-config.yaml: facts about the person running the audit and their machine.
+# It holds what P0 detected and the person confirmed, plus what cannot be detected.
+# It holds no analysis decisions: thresholds and sample sizes are in preregistration.yaml.
+#
+# Lives at LAB/audit-config.yaml so later runs reuse it. P0.9 writes the draft; at G0
+# the person confirms or edits it; the confirmed copy is snapshotted to
+# RUN/audit-config.yaml and its sha256 recorded in state.json.config_hash.
+# Schema and how each key is filled: references/10-schemas.md (audit-config.yaml).
+# It never holds a secret: the API key itself is not written anywhere.
+# Block mappings only (the parser in scripts/analyze.py reads this subset of YAML).
+# Lists are inline only: [a, b]. A "- item" line is refused, not guessed at.
+version: 1
+confirmed: false                # true only after the person confirms the file at G0
+
+paths:
+  os: null                      # detected: macos | linux
+  config_dir: null              # detected: $CLAUDE_CONFIG_DIR if set, else ~/.claude
+  claude_json: null             # detected: Claude Code's global state file (holds user MCP servers)
+  lab: null                     # default <config_dir>/setup-lab; elsewhere -> path also written to <config_dir>/setup-lab/pointer.txt
+  cache: null                   # default ~/Library/Caches/setup-lab (macos) or ${XDG_CACHE_HOME:-~/.cache}/setup-lab (linux); shared by runs, keyed by lockfile hash
+
+instructions:
+  shared_files: {}              # files another tool may also read, keyed f1, f2, …: path, read_by, relation, loaded_by_claude
+
+plugin_sources: {}              # local plugin source repos found from marketplace config, keyed s1, s2, …: path, marketplace, plugins
+
+repos: {}                       # repos in scope, keyed r1, r2, …: path, stack, build_cache, restore, checks, detected_from, no_checks, no_restore, snapshot_of (a git snapshot under LAB/snapshots/ of this folder); setup: deferred until the mode needs 0.8
+
+budget:
+  ceiling_usd: null             # hard ceiling for the whole run, set by the person; 0 = triage-only, no headless runs
+
+api_key:
+  source: null                  # macos-keychain | secret-tool | command | deferred (inventory and triage first; checked at G2)
+  ref: null                     # keychain service name, secret-tool label, or the command that prints the key; never the key
+  org: null                     # organization that owns the key, as the person names it
+  org_approved: null            # the person's verbatim confirmation that this organization is approved for this use
+
+flows:
+  fidelity: []                  # delegation flows PF tests (flow IDs from preflight/flows.json); [] = PF out of scope
+
+downloads:
+  dependencies: null            # ask (or deferred until G1 picks partial/full): true lets CACHE be built from the registries the repos already use (never inside a test run)
+  playwright_browsers: false    # may download Playwright browsers for design grading; false -> design flows skipped if none are installed
+  plugin_details: false         # true lets P1.2 run `claude plugin details`, which may contact the marketplace; false -> plugin cost read offline from the installed files

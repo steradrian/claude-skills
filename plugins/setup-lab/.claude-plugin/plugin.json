@@ -1,0 +1,8 @@
+{
+  "name": "setup-lab",
+  "description": "Evaluate a Claude Code setup by ablation: run real tasks with and without each instruction, skill and agent, and keep only what measurably helps. Detects each person's setup, keeps all raw data local, and produces a scrubbed summary for comparing setups across a team. Gated and resumable.",
+  "version": "0.1.0",
+  "author": {
+    "name": "team"
+  }
+}

@@ -1,0 +1,70 @@
+{
+  "run_id": "",
+  "created": "",
+  "env": {
+    "claude_version": "",
+    "os": "",
+    "main_model": "",
+    "effort": "",
+    "effort_source": "",
+    "model_mix": "preflight/model-mix.json",
+    "cleanup_period_days": null,
+    "transcript_window_days": null,
+    "window_start": "",
+    "judge_model_id": "",
+    "setup_shape": "preflight/setup-shape.json"
+  },
+  "config_hash": null,
+  "scope": {
+    "include": [],
+    "exclude": [],
+    "plugin_source": "SRC | installed"
+  },
+  "mode": {"name": null, "items": [], "flows": [], "verdict": null},
+  "stop": {"phase_reached": null, "reason": null},
+  "src_worktrees": {},
+  "baseline_hash": null,
+  "prereg_hash": null,
+  "heldout_hash": null,
+  "budget": {
+    "p6_estimate_usd": null,
+    "plan_usd": null,
+    "spent_usd": 0,
+    "stop_at_fraction": 0.8,
+    "by_phase": {}
+  },
+  "approvals": [],
+  "phases": {
+    "P0": {"status": "pending", "started": null, "finished": null},
+    "P1": {"status": "pending", "started": null, "finished": null},
+    "P2": {"status": "pending", "started": null, "finished": null},
+    "P3": {"status": "pending", "started": null, "finished": null},
+    "P4": {"status": "pending", "started": null, "finished": null},
+    "P5": {"status": "pending", "started": null, "finished": null},
+    "P6": {"status": "pending", "started": null, "finished": null},
+    "P7": {"status": "pending", "started": null, "finished": null},
+    "P8": {"status": "pending", "started": null, "finished": null},
+    "P9": {"status": "pending", "started": null, "finished": null},
+    "P10": {"status": "pending", "started": null, "finished": null},
+    "P11": {"status": "pending", "started": null, "finished": null},
+    "PF": {"status": "pending", "started": null, "finished": null}
+  },
+  "gates": {
+    "G0": {"result": "pending", "evidence": [], "checked_at": null, "approval": null, "fail_count": 0},
+    "G1": {"result": "pending", "evidence": [], "checked_at": null, "approval": null, "fail_count": 0},
+    "G2": {"result": "pending", "evidence": [], "checked_at": null, "approval": null, "fail_count": 0},
+    "G3": {"result": "pending", "evidence": [], "checked_at": null, "approval": null, "fail_count": 0},
+    "G4": {"result": "pending", "evidence": [], "checked_at": null, "approval": null, "fail_count": 0},
+    "G5": {"result": "pending", "evidence": [], "checked_at": null, "approval": null, "fail_count": 0},
+    "G6": {"result": "pending", "evidence": [], "checked_at": null, "approval": null, "fail_count": 0},
+    "G7": {"result": "pending", "evidence": [], "checked_at": null, "approval": null, "fail_count": 0},
+    "G8": {"result": "pending", "evidence": [], "checked_at": null, "approval": null, "fail_count": 0},
+    "G9": {"result": "pending", "evidence": [], "checked_at": null, "approval": null, "fail_count": 0},
+    "G10": {"result": "pending", "evidence": [], "checked_at": null, "approval": null, "fail_count": 0},
+    "G11": {"result": "pending", "evidence": [], "checked_at": null, "approval": null, "fail_count": 0},
+    "GF1": {"result": "pending", "evidence": [], "checked_at": null, "approval": null, "fail_count": 0},
+    "GF2": {"result": "pending", "evidence": [], "checked_at": null, "approval": null, "fail_count": 0}
+  },
+  "next_action": "P0.1 create the run directory",
+  "handoff_notes": ""
+}
